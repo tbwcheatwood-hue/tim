@@ -1,11 +1,16 @@
 /**
- * Telemetry and Interface Module (T.I.M.) — exploded-view mechanical lab.
+ * Telemetry and Interface Module (T.I.M.) — photoreal exploded-view lab.
+ *
+ * Everything it needs ships with the app: Three.js, OrbitControls and
+ * GLTFLoader come from /static/vendor/three/, and the environment map and all
+ * PBR maps are painted into offscreen canvases at startup. Zero network.
  *
  * The page controller talks to this module through:
  *   command(msg)            lab3d.command from the voice router / LLM tools
  *   setFaultHighlight(list) DTC system highlighting ({mesh|part_id, level})
  *   focusPart(name)         smooth camera framing of one mesh
  *   setExplodedProgress(v)  0..1 exploded view (setExplode is an alias)
+ *   setLighting(mode)       'shop' | 'studio' | 'contrast'
  *   resetView()             collapse, un-isolate, default camera
  *   loadUploadedModel(url)  uploaded .glb/.gltf (loadCustom is an alias)
  *   hotspotsFromModel(g)    clickable hotspots from GLTF node names
@@ -14,6 +19,12 @@ import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
 import { GLTFLoader } from "/static/vendor/three/GLTFLoader.js";
 import { buildAssembly } from "/static/js/lab3d_models.js";
+import {
+  materialForRole,
+  inferMaterialRole,
+  applyRoleMaterial,
+  isSharedTexture,
+} from "/static/js/lab3d_materials.js";
 
 const ALIASES = {
   fuel_injectors: ["injector_1", "injector_2", "injector_3", "injector_4", "fuel_rail"],
@@ -35,9 +46,22 @@ const ALIASES = {
 
 const FAULT_COLORS = { critical: "#e53935", warning: "#ffb300", info: "#3d8bfd" };
 const FAULT_RATE = { critical: 10, warning: 4, info: 0 };
-const DEFAULT_CAMERA = new THREE.Vector3(2.5, 1.45, 2.7);
-const DEFAULT_TARGET = new THREE.Vector3(0, 0.25, 0);
-const MODEL_TARGET_SIZE = 2.2;
+
+/** The garage floor: every assembly is grounded with its lowest point here. */
+const FLOOR_Y = -0.85;
+const MODEL_TARGET_SIZE = 4.0;
+const DEFAULT_CAMERA = new THREE.Vector3(3.2, 1.85, 3.6);
+const DEFAULT_TARGET = new THREE.Vector3(0, FLOOR_Y + 0.55, 0);
+
+/** Bolt-axis explode directions for nodes that only carry a name. */
+const BOLT_AXES = [
+  [/valve_?cover|rocker_?cover|cam_?cover/, [0, 1, 0]],
+  [/oil_?pan|sump|drain/, [0, -1, 0]],
+  [/intake|inlet|manifold_in/, [-1, 0, 0]],
+  [/exhaust|header|downpipe/, [1, 0, 0]],
+  [/timing|pulley|belt|sprocket|cam_?gear|water_?pump|alternator/, [0, 0, 1]],
+  [/crank|rod|piston|journal/, [0, 0.5, 0]],
+];
 
 function isMatch(obj, name) {
   if (!name) return false;
@@ -135,6 +159,41 @@ function subsystemFor(name) {
   return "general";
 }
 
+function lightingModeOf(value) {
+  const key = String(value == null ? "" : value).trim().toLowerCase();
+  if (key === "studio" || key === "studio inspect" || key === "inspect") return "studio";
+  if (key === "contrast" || key === "high-contrast" || key === "high contrast") return "contrast";
+  return "shop";
+}
+
+/** Lighting presets: colours and intensities only, so a switch is instant. */
+const LIGHTING = {
+  shop: {
+    exposure: 1.05,
+    hemi: { sky: 0x39424e, ground: 0x140f0a, intensity: 0.42 },
+    key: { color: 0xfff1e0, intensity: 3.0 },
+    rim: { color: 0x9dc4ff, intensity: 1.35 },
+    fill: { color: 0xffb066, intensity: 0.55 },
+    environment: 1.0,
+  },
+  studio: {
+    exposure: 1.18,
+    hemi: { sky: 0x5d6773, ground: 0x1b1b1e, intensity: 0.6 },
+    key: { color: 0xffffff, intensity: 3.6 },
+    rim: { color: 0xdfe9ff, intensity: 1.9 },
+    fill: { color: 0xffffff, intensity: 0.8 },
+    environment: 1.3,
+  },
+  contrast: {
+    exposure: 0.94,
+    hemi: { sky: 0x1d2430, ground: 0x0a0c0f, intensity: 0.16 },
+    key: { color: 0xffe6c4, intensity: 2.4 },
+    rim: { color: 0x6ea8ff, intensity: 2.7 },
+    fill: { color: 0xff7a3c, intensity: 0.25 },
+    environment: 0.55,
+  },
+};
+
 function unsupportedLab(error) {
   const noop = () => {};
   return {
@@ -150,6 +209,7 @@ function unsupportedLab(error) {
     setExplodedProgress: noop,
     setExplode: noop,
     setView: noop,
+    setLighting: noop,
     isolate: noop,
     focus: () => false,
     resetView: noop,
@@ -161,44 +221,215 @@ function unsupportedLab(error) {
   };
 }
 
+/** Radial studio vignette painted once, blended under the assembly. */
+function vignetteTexture(THREE) {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, size * 0.1, size / 2, size / 2, size * 0.5);
+  gradient.addColorStop(0, "rgba(38,46,56,0.0)");
+  gradient.addColorStop(0.55, "rgba(18,22,27,0.45)");
+  gradient.addColorStop(1, "rgba(5,7,9,0.9)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  if ("SRGBColorSpace" in THREE) texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 export function createLab(canvas) {
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: "high-performance",
+    });
   } catch (error) {
     console.error("T.I.M. 3D lab: WebGL is unavailable, the rest of the app still works.", error);
     return unsupportedLab(error);
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+  const maxPixelRatio = () => Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(maxPixelRatio());
   renderer.setClearColor(0x0b0d10, 1);
-  renderer.shadowMap.enabled = true;
   if ("SRGBColorSpace" in THREE) renderer.outputColorSpace = THREE.SRGBColorSpace;
+  if ("ACESFilmicToneMapping" in THREE) renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = LIGHTING.shop.exposure;
+  renderer.shadowMap.enabled = true;
+  if ("PCFSoftShadowMap" in THREE) renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x0b0d10, 8, 18);
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 50);
+  scene.fog = new THREE.Fog(0x0b0d10, 11, 30);
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 80);
   camera.position.copy(DEFAULT_CAMERA);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.target.copy(DEFAULT_TARGET);
-  controls.maxDistance = 12;
+  controls.maxDistance = 22;
   controls.minDistance = 0.4;
 
-  scene.add(new THREE.HemisphereLight(0xc8d0da, 0x1a120c, 0.55));
-  const key = new THREE.DirectionalLight(0xfff4e8, 1.15);
-  key.position.set(4, 7, 3);
+  /* ------------------------------------------------------- light rig ---- */
+
+  const hemisphere = new THREE.HemisphereLight(0x39424e, 0x140f0a, 0.42);
+  scene.add(hemisphere);
+
+  const key = new THREE.DirectionalLight(0xfff1e0, 3.0);
+  key.position.set(4.6, 7.4, 3.6);
   key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.bias = -0.0005;
+  key.shadow.normalBias = 0.02;
+  key.shadow.camera.near = 0.5;
+  key.shadow.camera.far = 24;
+  key.shadow.camera.left = -3.4;
+  key.shadow.camera.right = 3.4;
+  key.shadow.camera.top = 3.4;
+  key.shadow.camera.bottom = -3.4;
+  key.shadow.camera.updateProjectionMatrix();
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0xd97742, 0.45);
-  rim.position.set(-4, 2, -3);
+  scene.add(key.target);
+
+  const rim = new THREE.DirectionalLight(0x9dc4ff, 1.35);
+  rim.position.set(-5.2, 3.2, -4.6);
   scene.add(rim);
-  const fill = new THREE.PointLight(0xb388ff, 0.35, 8);
-  fill.position.set(-1.5, 1.2, 2);
+
+  const fill = new THREE.DirectionalLight(0xffb066, 0.55);
+  fill.position.set(-2.2, 1.4, 3.4);
   scene.add(fill);
-  const grid = new THREE.GridHelper(8, 24, 0x2a3138, 0x1a1f26);
-  grid.position.y = -0.85;
-  scene.add(grid);
+
+  /* ---------------------------------------------------------- floor ---- */
+
+  const floor = new THREE.Group();
+  floor.name = "garage_floor";
+  const receiver = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 16),
+    new THREE.ShadowMaterial({ opacity: 0.45 }),
+  );
+  receiver.rotation.x = -Math.PI / 2;
+  receiver.position.y = FLOOR_Y;
+  receiver.receiveShadow = true;
+  floor.add(receiver);
+
+  const grid = new THREE.GridHelper(10, 40, 0x2a3138, 0x191e24);
+  grid.position.y = FLOOR_Y + 0.002;
+  (Array.isArray(grid.material) ? grid.material : [grid.material]).forEach((material) => {
+    material.transparent = true;
+    material.opacity = 0.4;
+    material.depthWrite = false;
+  });
+  floor.add(grid);
+
+  const vignette = new THREE.Mesh(
+    new THREE.PlaneGeometry(11, 11),
+    new THREE.MeshBasicMaterial({
+      map: vignetteTexture(THREE),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.85,
+    }),
+  );
+  vignette.rotation.x = -Math.PI / 2;
+  vignette.position.y = FLOOR_Y + 0.004;
+  floor.add(vignette);
+  scene.add(floor);
+
+  /* -------------------------------------------------- offline IBL ---- */
+
+  /**
+   * Bakes a procedural shop bay into a PMREM cube map. A GPU without float
+   * render targets throws here; the analytic rig above still lights the scene.
+   */
+  function bakeStudioGarageEnvironment() {
+    if (!("PMREMGenerator" in THREE)) {
+      return null;
+    }
+    const envScene = new THREE.Scene();
+    try {
+      const panel = (width, height, color, intensity, position, rotation) => {
+        const geometry = new THREE.PlaneGeometry(width, height);
+        const material = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity) });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.set(position[0], position[1], position[2]);
+        mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
+        envScene.add(mesh);
+        return mesh;
+      };
+      // Overhead shop light panels.
+      panel(4.2, 1.1, 0xfff3e2, 7.5, [0, 4.2, 0], [Math.PI / 2, 0, 0]);
+      panel(3.0, 0.9, 0xfff0d8, 5.5, [0, 4.0, 2.6], [Math.PI / 2, 0.12, 0]);
+      panel(3.0, 0.9, 0xfff0d8, 5.5, [0, 4.0, -2.6], [Math.PI / 2, -0.12, 0]);
+      // Warm tungsten bounce off the rear wall, cool skylight from the left.
+      panel(5.0, 3.0, 0xff9a4d, 1.5, [0, 1.6, -5.0], [0, 0, 0]);
+      panel(3.6, 2.6, 0x9fc4ff, 2.1, [-5.0, 2.4, 0.4], [0, Math.PI / 2, 0]);
+      panel(3.0, 2.0, 0x2a3a4a, 0.6, [5.0, 1.8, 0], [0, -Math.PI / 2, 0]);
+      // Dark floor bounce keeps the underside of the engine from going flat.
+      panel(8.0, 8.0, 0x14171c, 1.0, [0, -1.0, 0], [-Math.PI / 2, 0, 0]);
+
+      const generator = new THREE.PMREMGenerator(renderer);
+      if (typeof generator.compileCubemapShader === "function") generator.compileCubemapShader();
+      const target = generator.fromScene(envScene, 0.04);
+      generator.dispose();
+      return target;
+    } catch (error) {
+      console.warn("T.I.M. 3D lab: the procedural environment map could not be baked, using analytic lights only.", error);
+      return null;
+    } finally {
+      envScene.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach((material) => {
+            if (material.map) material.map.dispose();
+            material.dispose();
+          });
+        }
+      });
+    }
+  }
+
+  const environmentTarget = bakeStudioGarageEnvironment();
+  if (environmentTarget) {
+    scene.environment = environmentTarget.texture;
+    if ("environmentIntensity" in scene) scene.environmentIntensity = LIGHTING.shop.environment;
+  }
+
+  let lightingMode = "shop";
+
+  /** Switches the light rig. Cheap and idempotent: no environment re-bake. */
+  function setLighting(mode) {
+    lightingMode = lightingModeOf(mode);
+    const preset = LIGHTING[lightingMode];
+    hemisphere.color.setHex(preset.hemi.sky);
+    hemisphere.groundColor.setHex(preset.hemi.ground);
+    hemisphere.intensity = preset.hemi.intensity;
+    key.color.setHex(preset.key.color);
+    key.intensity = preset.key.intensity;
+    rim.color.setHex(preset.rim.color);
+    rim.intensity = preset.rim.intensity;
+    fill.color.setHex(preset.fill.color);
+    fill.intensity = preset.fill.intensity;
+    renderer.toneMappingExposure = preset.exposure;
+    if ("environmentIntensity" in scene) scene.environmentIntensity = preset.environment;
+    for (const material of floorMaterials()) {
+      if (material.isMeshBasicMaterial) material.opacity = lightingMode === "contrast" ? 0.55 : 0.85;
+    }
+    return lightingMode;
+  }
+
+  function floorMaterials() {
+    const found = [];
+    floor.traverse((obj) => {
+      if (!obj.material) return;
+      (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach((material) => found.push(material));
+    });
+    return found;
+  }
+
+  /* ---------------------------------------------------------- state ---- */
 
   const assembly = new THREE.Group();
   scene.add(assembly);
@@ -219,15 +450,21 @@ export function createLab(canvas) {
   let spin = 0;
   /** uuid -> {color, level} for DTC scene highlights and fault highlighting. */
   const highlightMap = new Map();
+  /** mesh -> {color, level} of the untouched material, for a clean restore. */
+  const materialState = new WeakMap();
+  /** mesh -> {emissive, emissiveIntensity} saved before a fault pulse. */
+  const emissiveState = new WeakMap();
   const tags = [];
   const torqueSprites = [];
   const framing = { active: false, center: new THREE.Vector3(), position: new THREE.Vector3() };
   const scratchWorld = new THREE.Vector3();
   const scratchEmissive = new THREE.Color();
   const scratchOffset = new THREE.Vector3();
+  const scratchDirection = new THREE.Vector3();
   const tagOffset = new THREE.Vector3(0, 0.22, 0);
   const torqueOffset = new THREE.Vector3(0, 0.16, 0);
   const axisY = new THREE.Vector3(0, 1, 0);
+  const stillVector = new THREE.Vector3(0, 0, 0);
   const cool = new THREE.Color("#3d7ea6");
   const olive = new THREE.Color("#6f7d45");
   const copper = new THREE.Color("#d97742");
@@ -241,7 +478,7 @@ export function createLab(canvas) {
     if (width < 1 || height < 1) return;
     // Follow the window between displays, otherwise the render stays blurry
     // after the browser moves to a screen with another pixel ratio.
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(maxPixelRatio());
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
@@ -250,14 +487,18 @@ export function createLab(canvas) {
   const TEXTURE_SLOTS = [
     "map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap",
     "aoMap", "alphaMap", "bumpMap", "displacementMap", "specularMap",
-    "lightMap", "envMap", "clearcoatMap", "sheenColorMap",
+    "lightMap", "envMap", "clearcoatMap", "clearcoatRoughnessMap",
+    "clearcoatNormalMap", "sheenColorMap", "sheenRoughnessMap",
+    "specularIntensityMap", "specularColorMap", "transmissionMap",
+    "thicknessMap", "iridescenceMap", "iridescenceThicknessMap", "anisotropyMap",
   ];
 
   function disposeMaterial(material) {
     if (!material) return;
     TEXTURE_SLOTS.forEach((slot) => {
       const texture = material[slot];
-      if (texture && typeof texture.dispose === "function") texture.dispose();
+      // The procedural PBR maps are shared by every mesh: never free them here.
+      if (texture && typeof texture.dispose === "function" && !isSharedTexture(texture)) texture.dispose();
     });
     material.dispose();
   }
@@ -268,6 +509,36 @@ export function createLab(canvas) {
       const material = child.material;
       if (!material) return;
       (Array.isArray(material) ? material : [material]).forEach(disposeMaterial);
+    });
+  }
+
+  function forEachMaterial(obj, visit) {
+    const list = obj.userData.materialList;
+    if (list && list.length) {
+      for (let index = 0; index < list.length; index += 1) visit(list[index], index);
+      return;
+    }
+    if (obj.material) visit(obj.material, 0);
+  }
+
+  /** Remembers the untouched look so x-ray, isolate and faults can restore it. */
+  function captureMaterialState(group) {
+    group.traverse((obj) => {
+      if (!obj.isMesh) return;
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map((material) => material.clone());
+        obj.userData.materialList = obj.material;
+      }
+      const first = (obj.userData.materialList || [obj.material])[0];
+      if (first && first.color && !first.userData.base) first.userData.base = first.color.clone();
+      obj.userData.opacityState = (obj.userData.materialList || [obj.material]).map((material) => ({
+        wireframe: Boolean(material.wireframe),
+        transparent: Boolean(material.transparent),
+        opacity: material.opacity == null ? 1 : material.opacity,
+        depthWrite: material.depthWrite !== false,
+        side: material.side,
+      }));
+      materialState.set(obj, obj.userData.opacityState);
     });
   }
 
@@ -282,25 +553,85 @@ export function createLab(canvas) {
     torqueSprites.length = 0;
   }
 
+  /** Axis-aligned explode vector for a node that only carries a name. */
+  function axisForName(name) {
+    const lower = String(name || "").toLowerCase();
+    for (const [pattern, axis] of BOLT_AXES) {
+      if (pattern.test(lower)) return axis;
+    }
+    return null;
+  }
+
   /**
    * Gives every mesh an explode vector and a home position.
-   * Explicit vectors from the procedural models win; anything else is pushed
-   * radially away from the assembly centroid, scaled by its distance.
+   * Precedence: explicit explodeDir/explodeDist (multi-part assemblies), the
+   * legacy explicit explode array, a bolt-axis guess from the node name, then
+   * a radial push from the assembly centroid for unknown nodes.
    */
   function prepareExplode(group) {
     const box = new THREE.Box3().setFromObject(group);
     const centroid = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     const span = box.isEmpty() ? 1 : Math.max(0.001, box.getSize(new THREE.Vector3()).length() * 0.5);
+    group.updateMatrixWorld(true);
     group.traverse((obj) => {
       if (!obj.isMesh) return;
       if (!obj.userData.home) obj.userData.home = obj.position.clone();
-      if (obj.userData.explodeExplicit) return;
+      const declared = obj.userData.explodeDir;
+      if (declared) {
+        const direction = Array.isArray(declared)
+          ? scratchDirection.set(declared[0] || 0, declared[1] || 0, declared[2] || 0)
+          : scratchDirection.copy(declared);
+        const declaredDist = Number(obj.userData.explodeDist);
+        const reach = Number.isFinite(declaredDist)
+          ? declaredDist
+          : Math.max(0.3, Math.min(span, direction.length() || span * 0.45));
+        obj.userData.explodeOffset = direction.clone().normalize().multiplyScalar(reach);
+        obj.userData.explodeExplicit = true;
+        return;
+      }
+      if (obj.userData.explodeExplicit) {
+        const stored = obj.userData.explode;
+        obj.userData.explodeOffset = stored ? new THREE.Vector3(stored.x, stored.y, stored.z) : stillVector.clone();
+        return;
+      }
+      const axis = axisForName(obj.name);
+      if (axis) {
+        obj.userData.explodeOffset = new THREE.Vector3(axis[0], axis[1], axis[2])
+          .normalize()
+          .multiplyScalar(Math.max(0.3, span * 0.45));
+        return;
+      }
       const world = obj.getWorldPosition(scratchWorld).clone();
       const direction = world.sub(centroid);
       if (direction.lengthSq() < 1e-6) direction.set(0, 1, 0);
       const reach = Math.min(1, world.distanceTo(centroid) / span);
-      obj.userData.explode = direction.normalize().multiplyScalar(0.35 + 0.65 * reach);
+      obj.userData.explodeOffset = direction.normalize().multiplyScalar(0.35 + 0.65 * reach);
     });
+  }
+
+  /** Puts the lowest point of the assembly on the garage floor. */
+  function ground() {
+    root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) return;
+    const shift = FLOOR_Y - box.min.y;
+    if (Math.abs(shift) > 1e-3) {
+      root.position.y += shift;
+      root.updateMatrixWorld(true);
+    }
+    // Keep the shadow frustum on the part of the floor the assembly covers.
+    const grounded = new THREE.Box3().setFromObject(root);
+    if (!grounded.isEmpty()) {
+      const size = grounded.getSize(new THREE.Vector3());
+      const radius = Math.max(1.2, Math.max(size.x, size.z) * 0.9);
+      key.shadow.camera.left = -radius;
+      key.shadow.camera.right = radius;
+      key.shadow.camera.top = radius;
+      key.shadow.camera.bottom = -radius;
+      key.shadow.camera.updateProjectionMatrix();
+      key.target.position.set(0, FLOOR_Y + size.y * 0.4, 0);
+      key.target.updateMatrixWorld();
+    }
   }
 
   function normalizeModel(group) {
@@ -311,8 +642,12 @@ export function createLab(canvas) {
     const longest = Math.max(size.x, size.y, size.z) || 1;
     group.scale.multiplyScalar(MODEL_TARGET_SIZE / longest);
     group.updateMatrixWorld(true);
-    const recentred = new THREE.Box3().setFromObject(group);
-    group.position.sub(recentred.getCenter(new THREE.Vector3()));
+    const scaled = new THREE.Box3().setFromObject(group);
+    const center = scaled.getCenter(new THREE.Vector3());
+    // Centre horizontally, then rest the lowest point on the garage floor.
+    group.position.x -= center.x;
+    group.position.z -= center.z;
+    group.position.y += FLOOR_Y - scaled.min.y;
     group.updateMatrixWorld(true);
     return group;
   }
@@ -325,8 +660,21 @@ export function createLab(canvas) {
     root = group;
     assembly.add(root);
     root.traverse((obj) => {
-      if (obj.isMesh) obj.userData.baseRot = obj.rotation.clone();
+      if (!obj.isMesh) return;
+      obj.userData.baseRot = obj.rotation.clone();
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      // A mesh that brought neither maps nor a base colour gets the procedural
+      // PBR material that matches its name (imported CAD parts mostly).
+      const current = Array.isArray(obj.material) ? null : obj.material;
+      if (current && !current.userData.base && !current.map && !current.normalMap) {
+        const role = obj.userData.materialRole || inferMaterialRole(obj.name);
+        obj.material = materialForRole(THREE, role);
+        obj.userData.materialRole = role;
+      }
     });
+    captureMaterialState(root);
+    ground();
     prepareExplode(root);
     isolated = null;
     focusName = null;
@@ -361,11 +709,23 @@ export function createLab(canvas) {
           group.traverse((obj) => {
             if (!obj.isMesh) return;
             obj.userData.selectable = true;
-            if (obj.material) {
-              const mat = obj.material.clone();
-              mat.userData.base = mat.color ? mat.color.clone() : new THREE.Color("#cccccc");
-              obj.material = mat;
+            obj.castShadow = true;
+            obj.receiveShadow = true;
+            // Baked PBR textures survive; an untextured CAD mesh gets the
+            // procedural material that matches its name.
+            if (!obj.material) {
+              obj.material = materialForRole(THREE, inferMaterialRole(obj.name));
+            } else if (!applyRoleMaterial(THREE, obj)) {
+              obj.material = Array.isArray(obj.material)
+                ? obj.material.map((material) => material.clone())
+                : obj.material.clone();
             }
+            if (obj.material) {
+              (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach((material) => {
+                if (material.color) material.userData.base = material.color.clone();
+              });
+            }
+            if (!obj.userData.materialRole) obj.userData.materialRole = inferMaterialRole(obj.name);
           });
           normalizeModel(group);
           mount(group);
@@ -398,33 +758,60 @@ export function createLab(canvas) {
     return hotspots;
   }
 
+  /** X-ray, wireframe and isolate. Solid restores every original state exactly. */
   function applyView() {
     root.traverse((obj) => {
-      if (!obj.isMesh || !obj.material) return;
-      const mat = obj.material;
+      if (!obj.isMesh) return;
       const focused = isMatch(obj, focusName);
       const kept = isolated ? isMatch(obj, isolated) : false;
-      let opacity = 1;
-      let wireframe = viewMode === "wireframe";
-      if (viewMode === "xray" && !focused && !kept) {
-        if (obj.userData.internal) {
-          opacity = 1;
-        } else if (obj.userData.shell) {
-          opacity = 0.18;
-          wireframe = true;
-        } else {
-          opacity = 0.4;
+      const originals = materialState.get(obj) || [];
+      forEachMaterial(obj, (material, index) => {
+        const original = originals[index] || { wireframe: false, transparent: false, opacity: 1, depthWrite: true };
+        let opacity = original.opacity;
+        let wireframe = viewMode === "wireframe" ? true : original.wireframe;
+        let transparent = original.transparent;
+        let depthWrite = original.depthWrite;
+        if (viewMode === "xray" && !focused && !kept) {
+          if (obj.userData.internal) {
+            opacity = original.opacity;
+          } else if (obj.userData.shell) {
+            opacity = 0.18;
+            wireframe = true;
+            transparent = true;
+            depthWrite = false;
+          } else {
+            opacity = 0.4;
+            transparent = true;
+            depthWrite = false;
+          }
         }
-      }
-      if (isolated) {
-        // Isolation always wins over the x-ray material pass.
-        opacity = kept ? 1 : 0.05;
-        if (!kept) wireframe = false;
-      }
-      mat.wireframe = wireframe;
-      mat.transparent = opacity < 0.99;
-      mat.opacity = opacity;
-      mat.depthWrite = opacity > 0.5;
+        if (isolated) {
+          // Isolation always wins over the x-ray material pass.
+          opacity = kept ? original.opacity : 0.05;
+          if (!kept) {
+            wireframe = false;
+            transparent = true;
+            depthWrite = false;
+          }
+        }
+        // A shader recompile is only needed when a flag actually changed: the
+        // explode slider and camera framing call applyView on every tick.
+        const previous = material.userData.viewState;
+        if (
+          !previous ||
+          previous.wireframe !== wireframe ||
+          previous.transparent !== transparent ||
+          previous.opacity !== opacity ||
+          previous.depthWrite !== depthWrite
+        ) {
+          material.wireframe = wireframe;
+          material.transparent = transparent;
+          material.opacity = opacity;
+          material.depthWrite = depthWrite;
+          material.needsUpdate = true;
+          material.userData.viewState = { wireframe, transparent, opacity, depthWrite };
+        }
+      });
     });
   }
 
@@ -483,7 +870,7 @@ export function createLab(canvas) {
     const direction = camera.position.clone().sub(controls.target);
     if (direction.lengthSq() < 1e-6) direction.copy(DEFAULT_CAMERA);
     direction.normalize();
-    const distance = THREE.MathUtils.clamp(radius * 3.6, controls.minDistance, controls.maxDistance);
+    const distance = THREE.MathUtils.clamp(radius * 3.6, controls.minDistance + 0.3, controls.maxDistance - 0.5);
     framing.position.copy(center).addScaledVector(direction, distance);
     framing.active = true;
     applyView();
@@ -519,6 +906,10 @@ export function createLab(canvas) {
     if (action === "explode") {
       if (typeof message.explode === "number") setExplodedProgress(message.explode);
       else setExplodedProgress(explodeTarget > 0.05 ? 0 : 0.6);
+      return;
+    }
+    if (action === "lighting") {
+      setLighting(message.mode || message.preset || message.lighting);
       return;
     }
     if (action === "highlight") {
@@ -602,18 +993,21 @@ export function createLab(canvas) {
     const exhaustGlow = Math.min(1, load * 0.7 + Math.max(0, o2 - 0.45)) * 0.45;
 
     root.traverse((obj) => {
-      if (!obj.isMesh || !obj.material) return;
+      if (!obj.isMesh) return;
       const home = obj.userData.home;
-      const vector = obj.userData.explode;
+      const vector = obj.userData.explodeOffset || obj.userData.explode;
       if (home && vector) obj.position.copy(home).addScaledVector(vector, explodeNow);
       if (obj.userData.spin && obj.userData.baseRot) {
         const speed = obj.userData.spin === "cam" ? 0.5 : 1;
         obj.rotation.copy(obj.userData.baseRot);
         obj.rotateOnAxis(axisY, spin * speed);
       }
-      const base = obj.material.userData.base;
-      if (base) obj.material.color.copy(base);
-      if (obj.userData.role === "coolant") obj.material.color.copy(tint);
+      const coolant = obj.userData.role === "coolant";
+      forEachMaterial(obj, (material) => {
+        const base = material.userData.base;
+        if (base) material.color.copy(base);
+        if (coolant) material.color.copy(tint);
+      });
 
       const entry = highlightMap.get(obj.uuid);
       let emissive = null;
@@ -628,11 +1022,30 @@ export function createLab(canvas) {
         emissive = "#d97742";
         strength = exhaustGlow;
       }
+      let saved = emissiveState.get(obj);
+      if (emissive && !saved) {
+        saved = {
+          entries: (obj.userData.materialList || [obj.material]).map((entry2) => ({
+            material: entry2,
+            emissive: entry2.emissive ? entry2.emissive.clone() : null,
+            intensity: entry2.emissiveIntensity == null ? 1 : entry2.emissiveIntensity,
+          })),
+        };
+        emissiveState.set(obj, saved);
+      }
       if (emissive) {
-        scratchEmissive.set(emissive).multiplyScalar(strength);
-        obj.material.emissive.copy(scratchEmissive);
-      } else {
-        obj.material.emissive.setHex(0x000000);
+        // Pulse only the emission: metalness, roughness and every map stay.
+        scratchEmissive.set(emissive).multiplyScalar(strength * 1.35);
+        forEachMaterial(obj, (material) => {
+          if (!material.emissive) return;
+          material.emissive.copy(scratchEmissive);
+          material.emissiveIntensity = 1.0 + strength * 0.6;
+        });
+      } else if (saved) {
+        for (const entry2 of saved.entries) {
+          if (entry2.emissive && entry2.material.emissive) entry2.material.emissive.copy(entry2.emissive);
+          if (entry2.material) entry2.material.emissiveIntensity = entry2.intensity;
+        }
       }
     });
 
@@ -663,6 +1076,7 @@ export function createLab(canvas) {
   observer.observe(canvas.parentElement || canvas);
   resize();
   setAssembly("inline4_engine");
+  setLighting("shop");
   rafHandle = requestAnimationFrame(animate);
 
   document.addEventListener("visibilitychange", () => {
@@ -689,6 +1103,7 @@ export function createLab(canvas) {
     focusPart,
     setExplodedProgress,
     setExplode: setExplodedProgress,
+    setLighting,
     setView(mode) {
       viewMode = ["solid", "wireframe", "xray"].includes(mode) ? mode : "solid";
       applyView();
@@ -713,6 +1128,7 @@ export function createLab(canvas) {
       if (sceneCommand.view) {
         viewMode = sceneCommand.view;
       }
+      if (sceneCommand.lighting) setLighting(sceneCommand.lighting);
       if (sceneCommand.isolate === null) {
         isolated = null;
       } else if (sceneCommand.isolate) {

@@ -86,7 +86,11 @@ CREATE TABLE IF NOT EXISTS vehicles (
     model TEXT,
     engine_code TEXT,
     vin TEXT,
-    profile_json TEXT NOT NULL DEFAULT '{}'
+    profile_json TEXT NOT NULL DEFAULT '{}',
+    -- Ingested CAD assembly for this vehicle. The path is relative to the
+    -- model directory; the meta JSON keeps the original name, size and hash.
+    model_3d_path TEXT,
+    model_3d_meta_json TEXT NOT NULL DEFAULT '{}'
 );
 -- Work history. The original free-text note survives (older callers write it);
 -- the structured columns drive the ledger UI, photo attachments and cost totals.
@@ -371,6 +375,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "notes" not in session_cols:
         conn.execute("ALTER TABLE telemetry_sessions ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
 
+    vehicle_cols = _columns(conn, "vehicles")
+    for column, ddl in (
+        ("model_3d_path", "TEXT"),
+        ("model_3d_meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ):
+        if column not in vehicle_cols:
+            conn.execute(f"ALTER TABLE vehicles ADD COLUMN {column} {ddl}")
+
     # Existing pages predate body_text/vehicle_id: copy the legacy text column
     # across and resolve the owning vehicle from its manual.
     conn.execute(
@@ -521,7 +533,51 @@ def get_vehicle(device_id: int) -> dict | None:
         return None
     row = rows[0]
     row["profile"] = _json_field(row.pop("profile_json"), {})
+    row["model_meta"] = _json_field(row.pop("model_3d_meta_json", None), {})
     return row
+
+
+# ------------------------------------------------------------- 3D model ----
+
+def set_vehicle_model(device_id: int, path: str, meta: dict | None = None) -> dict:
+    """Records the ingested CAD assembly for one vehicle.
+
+    The row is created when the vehicle has no profile yet, so an upload never
+    fails on a device that was only just added.
+    """
+    payload = json.dumps(meta or {})
+    _run(
+        """INSERT INTO vehicles (device_id, model_3d_path, model_3d_meta_json)
+           VALUES (?, ?, ?)
+           ON CONFLICT(device_id) DO UPDATE SET
+             model_3d_path=excluded.model_3d_path,
+             model_3d_meta_json=excluded.model_3d_meta_json""",
+        (int(device_id), path, payload),
+    )
+    return get_vehicle_model(device_id) or {}
+
+
+def get_vehicle_model(device_id: int) -> dict | None:
+    """Stored model path and metadata, or ``None`` when the vehicle has none."""
+    rows = _rows(
+        "SELECT model_3d_path, model_3d_meta_json FROM vehicles WHERE device_id = ?",
+        (int(device_id),),
+    )
+    if not rows:
+        return None
+    path = rows[0].get("model_3d_path")
+    if not path:
+        return None
+    meta = _json_field(rows[0].get("model_3d_meta_json"), {})
+    return {"path": path, "meta": meta}
+
+
+def clear_vehicle_model(device_id: int) -> None:
+    _run(
+        """UPDATE vehicles SET model_3d_path = NULL, model_3d_meta_json = '{}'
+           WHERE device_id = ?""",
+        (int(device_id),),
+    )
 
 
 # ------------------------------------------------------------------ manuals ----

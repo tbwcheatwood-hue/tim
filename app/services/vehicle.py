@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -236,8 +239,132 @@ def compute_due_intervals(
     return results
 
 
-def upsert_interval_for_mesh(
-    device_id: int,
+# ------------------------------------------------------- CAD assembly ----
+
+_MODEL_SUFFIXES = {".glb", ".gltf"}
+_MODEL_NAME_CLEAN = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def safe_model_name(filename: str) -> str:
+    """Sanitized upload name for a CAD assembly: no folders, known suffix."""
+    name = _MODEL_NAME_CLEAN.sub("_", Path(filename or "").name).strip("._-")
+    if Path(name or "").suffix.lower() not in _MODEL_SUFFIXES:
+        raise ValueError("Upload a .glb or .gltf assembly.")
+    if not name:
+        raise ValueError("The assembly needs a file name.")
+    return name
+
+
+def inspect_model_bytes(name: str, data: bytes) -> tuple[str, str]:
+    """Validates an assembly payload: returns ``(sha256, media_type)``.
+
+    The suffix picks the parser. A binary glTF file must carry the ``glTF``
+    magic; a JSON glTF document must parse and declare its ``asset`` block.
+    """
+    if not data:
+        raise ValueError("The assembly file was empty.")
+    suffix = Path(name).suffix.lower()
+    if suffix not in _MODEL_SUFFIXES:
+        raise ValueError("Upload a .glb or .gltf assembly.")
+    if suffix == ".glb":
+        if data[:4] != b"glTF":
+            raise ValueError("That file is not a binary glTF assembly.")
+        return hashlib.sha256(data).hexdigest(), "model/gltf-binary"
+    try:
+        document = json.loads(data)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("That file is not a JSON glTF document.") from exc
+    if not isinstance(document, dict) or "asset" not in document:
+        raise ValueError("That glTF document has no asset block.")
+    return hashlib.sha256(data).hexdigest(), "model/gltf+json"
+
+
+def vehicle_model_path(device_id: int, stored: str) -> Path:
+    """Resolved path of one stored assembly, confined to the model folder."""
+    folder = (settings.model_dir / str(int(device_id))).resolve()
+    path = (folder / Path(stored or "").name).resolve()
+    if path.parent != folder:
+        raise ValueError("That model path is outside the model folder.")
+    return path
+
+
+def save_vehicle_model(device_id: int, filename: str, data: bytes) -> dict:
+    """Writes and records one CAD assembly. Leaves nothing behind on failure."""
+    name = safe_model_name(filename)
+    digest, media = inspect_model_bytes(name, data)
+    if len(data) > settings.max_model_bytes:
+        raise ValueError("That assembly is larger than the upload limit.")
+
+    folder = settings.model_dir / str(int(device_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    target = vehicle_model_path(device_id, name)
+    previous = db.get_vehicle_model(device_id) or {}
+    temp = folder / f".upload-{uuid.uuid4().hex}.part"
+    try:
+        temp.write_bytes(data)
+        temp.replace(target)
+    except OSError as exc:
+        temp.unlink(missing_ok=True)
+        raise ValueError("The assembly could not be stored.") from exc
+
+    # A renamed upload replaces the old file instead of littering the folder.
+    old_name = Path(str(previous.get("path") or "")).name
+    if old_name and old_name != name:
+        try:
+            vehicle_model_path(device_id, old_name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+
+    meta = {
+        "filename": name,
+        "bytes": len(data),
+        "sha256": digest,
+        "media_type": media,
+        "uploaded_at": db.now(),
+    }
+    try:
+        db.set_vehicle_model(device_id, name, meta)
+        db.update_device(device_id, {"custom_model": name, "model3d_id": "custom"})
+    except Exception:
+        # Never leave a file behind that no row points at.
+        target.unlink(missing_ok=True)
+        raise
+    return {"path": name, **meta}
+
+
+def delete_vehicle_model(device_id: int) -> bool:
+    """Drops the stored assembly and points the device back at the built-in one."""
+    stored = db.get_vehicle_model(device_id)
+    removed = False
+    if stored:
+        try:
+            vehicle_model_path(device_id, str(stored.get("path") or "")).unlink(missing_ok=True)
+            removed = True
+        except (OSError, ValueError):
+            removed = False
+    db.clear_vehicle_model(device_id)
+    db.update_device(device_id, {"model3d_id": "inline4_engine", "custom_model": None})
+    return removed
+
+
+def vehicle_model_payload(device_id: int) -> dict | None:
+    """What the page needs to load the stored assembly on open, if any."""
+    stored = db.get_vehicle_model(device_id)
+    if not stored:
+        return None
+    try:
+        exists = vehicle_model_path(device_id, str(stored.get("path") or "")).is_file()
+    except ValueError:
+        exists = False
+    return {
+        "stored": stored.get("path"),
+        "meta": stored.get("meta") or {},
+        "exists": exists,
+        "url": f"/api/vehicles/{int(device_id)}/model3d",
+    }
+
+
+def upsert_interval_for_mesh(    device_id: int,
     mesh_name: str,
     task_name: str,
     interval_miles: int | None = None,

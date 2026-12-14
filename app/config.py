@@ -41,7 +41,7 @@ class Settings:
         # Upload guards. A phone photo and a service PDF both arrive through the
         # same upload endpoints, so each one gets its own ceiling.
         self.max_pdf_bytes = int(float(os.environ.get("TIM_MAX_PDF_MB", "64")) * 1024 * 1024)
-        self.max_model_bytes = int(float(os.environ.get("TIM_MAX_MODEL_MB", "48")) * 1024 * 1024)
+        self.max_model_bytes = int(float(os.environ.get("TIM_MAX_MODEL_MB", "50")) * 1024 * 1024)
         self.max_photo_bytes = int(float(os.environ.get("TIM_MAX_PHOTO_MB", "12")) * 1024 * 1024)
         self.max_audio_bytes = int(float(os.environ.get("TIM_MAX_AUDIO_MB", "8")) * 1024 * 1024)
 

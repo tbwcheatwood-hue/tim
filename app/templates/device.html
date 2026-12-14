@@ -38,7 +38,6 @@
   <section class="stage">
     <div class="stage-bar">
       <button id="hud-toggle" class="tactile copper" type="button">Launch T.I.M. HUD</button>
-      <label>Explode <input id="explode" type="range" min="0" max="100" value="0"></label>
       <button class="tactile" type="button" data-view="solid">Solid</button>
       <button class="tactile" type="button" data-view="xray">X-Ray</button>
       <button class="tactile" type="button" data-view="wireframe">Blueprint</button>
@@ -52,6 +51,25 @@
     <div class="stage-split">
       <canvas id="lab"></canvas>
       <div id="pdf-dock" hidden></div>
+      <div id="lab-overlay" class="lab-overlay">
+        <label class="lab-control" for="explode">Explode
+          <input id="explode" type="range" min="0" max="100" value="0">
+          <output id="explode-readout" for="explode">0%</output>
+        </label>
+        <button id="lab-xray" class="tactile" type="button" aria-pressed="false">X-Ray Cutaway</button>
+        <label class="lab-control" for="lab-lighting">Lighting
+          <select id="lab-lighting" aria-label="Lighting preset">
+            <option value="shop">Shop Bay</option>
+            <option value="studio">Studio Inspect</option>
+            <option value="contrast">High-Contrast</option>
+          </select>
+        </label>
+        <button id="lab-reset" class="tactile" type="button">Reset Camera</button>
+        <button id="lab-upload" class="tactile lav" type="button">Upload .glb</button>
+        <button id="lab-revert" class="tactile" type="button" hidden>Revert to Built-In</button>
+        <input id="lab-model-file" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" hidden>
+      </div>
+      <div id="lab-drop-hint" class="lab-drop-hint" hidden>Drop a .glb or .gltf assembly</div>
     </div>
   </section>
   <aside class="rail">

@@ -1615,12 +1615,163 @@ async function refreshMeta() {
   }
 }
 
+// ----------------------------------------------------------- 3D model lab ----
+
+function setDropHint(show) {
+  const hint = byId("lab-drop-hint");
+  if (hint) hint.hidden = !show;
+}
+
+function setXrayPressed(on) {
+  const xray = byId("lab-xray");
+  if (!xray) return;
+  xray.setAttribute("aria-pressed", on ? "true" : "false");
+  xray.classList.toggle("active", on);
+}
+
+function ensureCustomOption(label) {
+  const assembly = byId("assembly");
+  if (!assembly) return null;
+  let option = assembly.querySelector('option[value="custom"]');
+  if (!option) {
+    option = document.createElement("option");
+    option.value = "custom";
+    assembly.append(option);
+  }
+  option.textContent = label ? `Uploaded: ${label}` : "Uploaded assembly";
+  assembly.value = "custom";
+  return assembly;
+}
+
+function dropCustomOption() {
+  const assembly = byId("assembly");
+  const option = assembly ? assembly.querySelector('option[value="custom"]') : null;
+  if (option) option.remove();
+  body.dataset.custom = "";
+  body.dataset.model = "inline4_engine";
+  if (assembly) assembly.value = "inline4_engine";
+  return assembly;
+}
+
+function setModelControls(stored) {
+  const revert = byId("lab-revert");
+  if (revert) revert.hidden = !stored;
+}
+
+async function mountVehicleModel(url, filename) {
+  ensureCustomOption(filename);
+  setModelControls(true);
+  try {
+    await lab.loadCustom(url);
+    return true;
+  } catch (error) {
+    note("The uploaded assembly could not be loaded.");
+    return false;
+  }
+}
+
+async function uploadVehicleModel(file) {
+  if (!file) return false;
+  if (!/\.(glb|gltf)$/i.test(file.name || "")) {
+    note("Choose a .glb or .gltf assembly.");
+    return false;
+  }
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const { ok, status, data } = await api(`/api/vehicles/${deviceId}/model3d`, { method: "POST", body: form });
+  if (!ok || !data) {
+    note(status === 413 ? "That assembly is larger than the upload limit." : "The 3D model was rejected.");
+    return false;
+  }
+  body.dataset.custom = data.filename || "";
+  body.dataset.model = "custom";
+  const loaded = await mountVehicleModel(data.url || `/api/vehicles/${deviceId}/model3d`, data.filename);
+  if (loaded) note(`Uploaded ${data.filename || "the assembly"}.`);
+  return loaded;
+}
+
+async function revertVehicleModel() {
+  const { ok } = await api(`/api/vehicles/${deviceId}/model3d`, { method: "DELETE" });
+  if (!ok) {
+    note("The built-in assembly could not be restored.");
+    return;
+  }
+  dropCustomOption();
+  lab.setAssembly("inline4_engine");
+  setModelControls(false);
+  setXrayPressed(false);
+  note("Back to the built-in assembly.");
+}
+
+async function loadStoredVehicleModel() {
+  const { ok, data } = await api(`/api/devices/${deviceId}`);
+  const model = ok && data ? data.model3d : null;
+  if (!model || !model.stored) return false;
+  const name = (model.meta && model.meta.filename) || body.dataset.custom || "";
+  body.dataset.custom = name;
+  body.dataset.model = "custom";
+  await mountVehicleModel(model.url || `/api/vehicles/${deviceId}/model3d`, name);
+  return true;
+}
+
 function bindControls() {
   const explode = byId("explode");
-  if (explode) explode.addEventListener("input", () => lab.setExplode(Number(explode.value) / 100));
+  const explodeReadout = byId("explode-readout");
+  const syncExplode = () => {
+    if (explode && explodeReadout) explodeReadout.textContent = `${Math.round(Number(explode.value) || 0)}%`;
+  };
+  if (explode) {
+    explode.addEventListener("input", () => {
+      lab.setExplode(Number(explode.value) / 100);
+      syncExplode();
+    });
+    syncExplode();
+  }
   document.querySelectorAll("[data-view]").forEach((button) => {
-    button.addEventListener("click", () => lab.setView(button.dataset.view));
+    button.addEventListener("click", () => {
+      const mode = button.dataset.view;
+      lab.setView(mode);
+      setXrayPressed(mode === "xray");
+    });
   });
+  const xray = byId("lab-xray");
+  if (xray) {
+    xray.addEventListener("click", () => {
+      const on = xray.getAttribute("aria-pressed") !== "true";
+      lab.setView(on ? "xray" : "solid");
+      setXrayPressed(on);
+    });
+  }
+  const lighting = byId("lab-lighting");
+  if (lighting && typeof lab.setLighting === "function") {
+    lab.setLighting(lighting.value || "shop");
+    lighting.addEventListener("change", () => lab.setLighting(lighting.value || "shop"));
+  }
+  const resetLab = byId("lab-reset");
+  if (resetLab) {
+    resetLab.addEventListener("click", () => {
+      lab.resetView();
+      if (explode) explode.value = "0";
+      syncExplode();
+      setXrayPressed(false);
+      if (lighting && typeof lab.setLighting === "function") {
+        lighting.value = "shop";
+        lab.setLighting("shop");
+      }
+    });
+  }
+  const pickModel = byId("lab-model-file");
+  const uploadModel = byId("lab-upload");
+  if (pickModel && uploadModel) {
+    uploadModel.addEventListener("click", () => pickModel.click());
+    pickModel.addEventListener("change", () => {
+      const file = pickModel.files && pickModel.files[0];
+      pickModel.value = "";
+      if (file) uploadVehicleModel(file);
+    });
+  }
+  const revertModel = byId("lab-revert");
+  if (revertModel) revertModel.addEventListener("click", () => revertVehicleModel());
   const torque = byId("torque-btn");
   if (torque) {
     torque.addEventListener("click", () => {
@@ -1835,35 +1986,21 @@ function bindControls() {
         });
       }
     });
-    canvas.addEventListener("dragover", (event) => event.preventDefault());
+    canvas.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      setDropHint(true);
+    });
+    canvas.addEventListener("dragleave", () => setDropHint(false));
     canvas.addEventListener("drop", async (event) => {
       event.preventDefault();
+      setDropHint(false);
       const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
       if (!file) return;
       if (!/\.(glb|gltf)$/i.test(file.name)) {
         note("Drop a .glb or .gltf assembly.");
         return;
       }
-      const form = new FormData();
-      form.append("file", file);
-      const { ok, data } = await api(`/api/devices/${deviceId}/models3d`, { method: "POST", body: form });
-      if (!ok || !data) {
-        note("Drop a .glb or .gltf assembly.");
-        return;
-      }
-      body.dataset.custom = data.filename;
-      if (assembly && !assembly.querySelector('option[value="custom"]')) {
-        const option = document.createElement("option");
-        option.value = "custom";
-        option.textContent = "Uploaded assembly";
-        assembly.append(option);
-      }
-      if (assembly) assembly.value = "custom";
-      try {
-        await lab.loadCustom(data.url);
-      } catch (error) {
-        note("The uploaded assembly could not be loaded.");
-      }
+      await uploadVehicleModel(file);
     });
   }
   document.addEventListener("keydown", (event) => {
@@ -1952,17 +2089,21 @@ function boot() {
     if (select) select.value = "vacuum_leak";
     startTelemetry("vacuum_leak");
   }
-  if (body.dataset.custom && assembly && body.dataset.model === "custom") {
-    const option = document.createElement("option");
-    option.value = "custom";
-    option.textContent = "Uploaded assembly";
-    assembly.append(option);
-    assembly.value = "custom";
-    lab.loadCustom(`/api/devices/${deviceId}/models3d/${encodeURIComponent(body.dataset.custom)}`).catch(() => {});
-  } else if (body.dataset.model && assembly) {
-    assembly.value = body.dataset.model;
-    lab.setAssembly(body.dataset.model);
-  }
+  loadStoredVehicleModel().then((loaded) => {
+    if (loaded) return;
+    if (body.dataset.custom && assembly && body.dataset.model === "custom") {
+      // Older device rows carry the filename on the body, not in vehicles.
+      const option = document.createElement("option");
+      option.value = "custom";
+      option.textContent = "Uploaded assembly";
+      assembly.append(option);
+      assembly.value = "custom";
+      lab.loadCustom(`/api/devices/${deviceId}/models3d/${encodeURIComponent(body.dataset.custom)}`).catch(() => {});
+    } else if (body.dataset.model && assembly) {
+      assembly.value = body.dataset.model;
+      lab.setAssembly(body.dataset.model);
+    }
+  });
 }
 
 if (document.readyState === "loading") {

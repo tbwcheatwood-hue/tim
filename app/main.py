@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -58,10 +58,15 @@ from app.services.query_service import (
 from app.services.spec_service import lookup_spec, specs_for_mesh
 from app.services.vehicle import (
     compute_due_intervals,
+    delete_vehicle_model,
     maintenance_entry_payload,
     resolve_hotspot,
+    safe_model_name,
     save_maintenance_photo,
+    save_vehicle_model,
     upsert_interval_for_mesh,
+    vehicle_model_path,
+    vehicle_model_payload,
 )
 
 templates = Jinja2Templates(directory=str(settings.template_dir))
@@ -385,6 +390,7 @@ def api_device(device_id: int):
         "manuals": db.list_manuals(device_id),
         "specs": db.list_specs(device_id),
         "hotspots": db.list_hotspots(device_id),
+        "model3d": vehicle_model_payload(device_id),
         "telemetry": manager.get(device_id).state() if manager.get(device_id) else {"running": False, "scenarios": SCENARIOS},
     }
 
@@ -545,6 +551,76 @@ def api_model_file(device_id: int, filename: str):
         raise HTTPException(status_code=404, detail="Model not found")
     media = "model/gltf+json" if safe.endswith(".gltf") else "model/gltf-binary"
     return FileResponse(path, media_type=media, filename=safe)
+
+
+@app.post("/api/vehicles/{vehicle_id}/model3d")
+async def api_vehicle_model_upload(vehicle_id: int, file: UploadFile = File(...)):
+    """Stores one CAD assembly for a vehicle and points the lab at it."""
+    await _device_or_404_async(vehicle_id)
+    try:
+        name = safe_model_name(file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    data = await _read_upload(file, settings.max_model_bytes, "3D model")
+    try:
+        saved = await run_in_threadpool(save_vehicle_model, vehicle_id, name, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "model_id": "custom",
+        "filename": saved["filename"],
+        "bytes": saved["bytes"],
+        "sha256": saved["sha256"],
+        "url": f"/api/vehicles/{vehicle_id}/model3d",
+        "meta": {
+            "filename": saved["filename"],
+            "bytes": saved["bytes"],
+            "sha256": saved["sha256"],
+            "media_type": saved["media_type"],
+            "uploaded_at": saved["uploaded_at"],
+        },
+    }
+
+
+@app.get("/api/vehicles/{vehicle_id}/model3d")
+def api_vehicle_model_file(vehicle_id: int, request: Request):
+    """Serves the stored assembly with an ETag so a reload costs a 304."""
+    _device_or_404(vehicle_id)
+    stored = db.get_vehicle_model(vehicle_id)
+    if not stored:
+        raise HTTPException(status_code=404, detail="This vehicle has no custom assembly")
+    try:
+        path = vehicle_model_path(vehicle_id, str(stored.get("path") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="The stored assembly file is missing")
+    meta = stored.get("meta") or {}
+    digest = str(meta.get("sha256") or "")
+    etag = f'"{digest}"' if digest else ""
+    headers = {"Cache-Control": "no-cache"}
+    if etag:
+        headers["ETag"] = etag
+        sent = {tag.strip() for tag in (request.headers.get("if-none-match") or "").split(",") if tag.strip()}
+        if etag in sent or f"W/{etag}" in sent:
+            return Response(status_code=304, headers=headers)
+    media = str(meta.get("media_type") or "")
+    if media not in {"model/gltf-binary", "model/gltf+json"}:
+        media = "model/gltf+json" if path.suffix.lower() == ".gltf" else "model/gltf-binary"
+    return FileResponse(
+        path,
+        media_type=media,
+        headers=headers,
+        filename=str(meta.get("filename") or path.name),
+    )
+
+
+@app.delete("/api/vehicles/{vehicle_id}/model3d")
+def api_vehicle_model_delete(vehicle_id: int):
+    """Reverts the vehicle to the built-in procedural assembly."""
+    _device_or_404(vehicle_id)
+    delete_vehicle_model(vehicle_id)
+    return {"ok": True, "model_id": "inline4_engine"}
 
 
 @app.post("/api/devices/{device_id}/telemetry/start")
