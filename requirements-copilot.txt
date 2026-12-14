@@ -1,0 +1,8 @@
+# Optional shop-floor extras. Telemetry and Interface Module (T.I.M.)
+# boots, serves the HUD, and runs the driveway simulator without these.
+# Feature detection lives in app/services/features.py.
+pyserial>=3.5
+python-obd>=0.7.1
+faster-whisper>=1.1.0
+# Host TTS (install as binaries, not pip): espeak-ng, piper
+# Host wake word (optional pip): openwakeword, sounddevice, numpy
