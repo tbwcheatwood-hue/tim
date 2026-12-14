@@ -213,6 +213,22 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 -- A baseline fuel map is immutable: cells are written once at import and never
 -- updated. Edits live in tune_revisions, which are copies.
+CREATE TABLE IF NOT EXISTS module_scans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS captures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    rows INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tune_maps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -267,6 +283,8 @@ CREATE INDEX IF NOT EXISTS idx_dtc_events_vehicle ON dtc_events(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_vehicle_specs_vehicle ON vehicle_specs(vehicle_id);
 CREATE INDEX IF NOT EXISTS idx_telemetry_sessions_device ON telemetry_sessions(device_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_device ON chunks(device_id, manual_id);
+CREATE INDEX IF NOT EXISTS idx_module_scans_device ON module_scans(device_id, id);
+CREATE INDEX IF NOT EXISTS idx_captures_device ON captures(device_id, id);
 CREATE INDEX IF NOT EXISTS idx_tune_maps_device ON tune_maps(device_id);
 CREATE INDEX IF NOT EXISTS idx_tune_logs_map ON tune_logs(map_id);
 CREATE INDEX IF NOT EXISTS idx_tune_revisions_map ON tune_revisions(map_id);
@@ -1510,3 +1528,62 @@ def update_tune_revision(revision_id: int, fields: dict) -> dict:
         params.append(revision_id)
         _run(f"UPDATE tune_revisions SET {', '.join(sets)} WHERE id = ?", tuple(params))
     return get_tune_revision(revision_id)
+
+
+# ------------------------------------------------- module scans & captures ----
+
+def add_module_scan(device_id: int, provider_id: str, payload: dict) -> dict:
+    scan_id = _run(
+        "INSERT INTO module_scans (device_id, provider_id, payload_json, created_at) VALUES (?, ?, ?, ?)",
+        (device_id, provider_id, json.dumps(payload), now()),
+    )
+    rows = _rows("SELECT * FROM module_scans WHERE id = ?", (scan_id,))
+    row = rows[0]
+    return {"id": row["id"], "device_id": row["device_id"], "provider_id": row["provider_id"],
+            "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]}
+
+
+def latest_module_scan(device_id: int) -> dict | None:
+    rows = _rows("SELECT * FROM module_scans WHERE device_id = ? ORDER BY id DESC LIMIT 1", (device_id,))
+    if not rows:
+        return None
+    row = rows[0]
+    return {"id": row["id"], "device_id": row["device_id"], "provider_id": row["provider_id"],
+            "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]}
+
+
+def add_capture(device_id: int, kind: str, filename: str, payload: dict, rows: int) -> dict:
+    capture_id = _run(
+        "INSERT INTO captures (device_id, kind, filename, rows, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (device_id, kind, filename, rows, json.dumps(payload), now()),
+    )
+    return get_capture(capture_id)
+
+
+def _capture_row(row: dict) -> dict:
+    return {**row, "payload": json.loads(row["payload_json"])}
+
+
+def get_capture(capture_id: int) -> dict | None:
+    rows = _rows("SELECT * FROM captures WHERE id = ?", (capture_id,))
+    return _capture_row(rows[0]) if rows else None
+
+
+def list_captures(device_id: int) -> list[dict]:
+    return [_capture_row(row) for row in _rows(
+        "SELECT * FROM captures WHERE device_id = ? ORDER BY id DESC", (device_id,)
+    )]
+
+
+def device_sample_sessions(device_id: int) -> list[dict]:
+    return _rows(
+        "SELECT id, device_id, started_at, ended_at, source_mode FROM telemetry_sessions "
+        "WHERE device_id = ? ORDER BY id", (device_id,)
+    )
+
+
+def session_samples(session_id: int) -> list[dict]:
+    return _rows(
+        "SELECT ts, pid, value, unit FROM telemetry_samples WHERE session_id = ? ORDER BY ts",
+        (session_id,)
+    )

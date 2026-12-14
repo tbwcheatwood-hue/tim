@@ -1,0 +1,314 @@
+/**
+ * Telemetry and Interface Module (T.I.M.) — imported Honda captures.
+ *
+ * A capture is a file the owner recorded elsewhere and chose to import. This
+ * panel lists them for one vehicle, shows the module result, the timeline with
+ * its real time gaps, compares two captures of the same vehicle, and exports a
+ * copy with the VIN redacted. Nothing here touches an adapter.
+ */
+
+export function gapLabel(gap, digits = 1) {
+  if (!Array.isArray(gap) || gap.length !== 2) return "Time gap";
+  const start = Number(gap[0]);
+  const end = Number(gap[1]);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "Time gap";
+  return `Gap ${start.toFixed(digits)} s to ${end.toFixed(digits)} s`;
+}
+
+export function durationLabel(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "No duration";
+  if (value < 60) return `${value.toFixed(1)} s`;
+  const minutes = Math.floor(value / 60);
+  const rest = Math.round(value - minutes * 60);
+  return `${minutes} min ${rest} s`;
+}
+
+export function moduleStateLabel(state) {
+  return {
+    answered: "Answered",
+    refused: "Refused",
+    timeout: "Timed out",
+    not_queried: "Not queried",
+    unsupported: "Not supported",
+  }[state] || "Unknown state";
+}
+
+export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
+  if (!root || typeof root.appendChild !== "function") {
+    return { refresh: async () => {}, destroy: () => {}, element: null };
+  }
+  const state = { deviceId: String(deviceId || ""), captures: [], detail: null, compare: null, busy: false, message: "" };
+  const cleanup = [];
+  let destroyed = false;
+  const nodes = {};
+
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const on = (node, type, handler) => {
+    node.addEventListener(type, handler);
+    cleanup.push(() => node.removeEventListener(type, handler));
+  };
+  const button = (text, cls, handler) => {
+    const node = el("button", `cap-btn ${cls || ""}`.trim(), text);
+    node.type = "button";
+    on(node, "click", handler);
+    return node;
+  };
+
+  function step(text, tone = "info") {
+    state.message = text;
+    if (nodes.status) {
+      nodes.status.textContent = text;
+      nodes.status.dataset.tone = tone;
+    }
+  }
+
+  function build() {
+    const shell = el("section", "cap-panel");
+    shell.setAttribute("aria-label", "Imported captures");
+    const head = el("header", "cap-head");
+    head.append(el("h2", "cap-title", "Imported recordings"));
+    head.append(
+      el(
+        "p",
+        "cap-lede",
+        "Import a scan or drive capture from this vehicle. A file is checked before it is stored; a VIN is redacted on export."
+      )
+    );
+    nodes.status = el("p", "cap-status", "No capture selected.");
+    nodes.status.setAttribute("role", "status");
+    nodes.status.setAttribute("aria-live", "polite");
+    head.append(nodes.status);
+    shell.append(head);
+
+    const importRow = el("div", "cap-row");
+    nodes.file = document.createElement("input");
+    nodes.file.type = "file";
+    nodes.file.accept = "application/json,.json";
+    nodes.file.id = "cap-file";
+    const label = el("label", "cap-file-label", "Capture file (.json)");
+    label.setAttribute("for", "cap-file");
+    importRow.append(label, nodes.file, button("Import", "cap-import", doImport));
+    shell.append(importRow);
+
+    nodes.list = el("div", "cap-list");
+    nodes.list.setAttribute("aria-label", "Stored captures");
+    shell.append(nodes.list);
+
+    nodes.detailBox = el("div", "cap-detail");
+    shell.append(nodes.detailBox);
+
+    nodes.exportBox = el("div", "cap-export");
+    shell.append(nodes.exportBox);
+
+    shell.append(
+      el(
+        "p",
+        "cap-note",
+        "Captures are read-only records. Imported data never becomes live telemetry, and a capture from another vehicle is refused."
+      )
+    );
+    nodes.shell = shell;
+    root.append(shell);
+  }
+
+  function paintList() {
+    nodes.list.replaceChildren();
+    if (!state.captures.length) {
+      nodes.list.append(el("p", "cap-hint", "No captures for this vehicle yet."));
+      return;
+    }
+    state.captures.forEach((item) => {
+      const card = el("article", "cap-card");
+      const title = el("h3", "cap-card-title", `${item.kind === "drive" ? "Drive" : "Scan"} · ${item.filename}`);
+      card.append(title);
+      const bits = [
+        `${item.samples} samples`,
+        `${item.modules} modules`,
+        `provider ${item.provider && item.provider.id ? item.provider.id : "unknown"}`,
+        item.vehicle && item.vehicle.vin ? `VIN ${item.vehicle.vin}` : "no VIN stored",
+      ];
+      card.append(el("p", "cap-meta", bits.join(" · ")));
+      const actions = el("div", "cap-row");
+      actions.append(button("Open", "cap-open", () => open(item.id)));
+      actions.append(button("Export copy", "", () => exportCapture(item.id)));
+      actions.append(button("Compare with…", "", () => chooseBaseline(item.id)));
+      card.append(actions);
+      nodes.list.append(card);
+    });
+  }
+
+  async function refresh() {
+    if (destroyed) return;
+    try {
+      const payload = await fetchJson(`/api/devices/${state.deviceId}/captures`);
+      state.captures = (payload && payload.captures) || [];
+      paintList();
+    } catch (error) {
+      step(error.message || String(error), "warn");
+      onError && onError(error);
+    }
+  }
+
+  async function doImport() {
+    if (!nodes.file || !nodes.file.files || !nodes.file.files[0]) {
+      step("Choose a capture file first.", "warn");
+      return;
+    }
+    const form = new FormData();
+    form.append("file", nodes.file.files[0]);
+    nodes.file.value = "";
+    try {
+      const payload = await fetchJson(`/api/devices/${state.deviceId}/captures`, { method: "POST", body: form });
+      step(`Imported ${payload.capture.filename}.`, "ok");
+      await refresh();
+    } catch (error) {
+      step(`Import refused: ${error.message}`, "warn");
+    }
+  }
+
+  async function open(captureId) {
+    try {
+      const payload = await fetchJson(`/api/captures/${captureId}`);
+      state.detail = payload;
+      paintDetail();
+    } catch (error) {
+      step(error.message || String(error), "warn");
+    }
+  }
+
+  function paintDetail() {
+    nodes.detailBox.replaceChildren();
+    const detail = state.detail;
+    if (!detail) return;
+    const capture = detail.capture;
+    nodes.detailBox.append(el("h3", "cap-card-title", `${capture.filename}`));
+    nodes.detailBox.append(
+      el(
+        "p",
+        "cap-meta",
+        `${durationLabel(detail.duration_s)} · ${detail.timeline.length} samples · ${detail.gaps.length} time gaps`
+      )
+    );
+
+    if (capture.modules.length) {
+      const table = el("table", "cap-table");
+      const head = el("tr");
+      ["Module", "State", "Source", "Codes", "Readiness"].forEach((name) => {
+        const th = el("th", "", name);
+        th.scope = "col";
+        head.append(th);
+      });
+      table.append(head);
+      capture.modules.forEach((module) => {
+        const row = el("tr");
+        const codes = module.dtcs || {};
+        const count =
+          (codes.stored || []).length + (codes.pending || []).length + (codes.permanent || []).length;
+        row.append(el("td", "", module.name || module.key));
+        row.append(el("td", "", moduleStateLabel(module.state)));
+        row.append(el("td", "", module.source || "unknown"));
+        row.append(el("td", "", module.state === "answered" ? `${count} codes` : "Codes not read"));
+        const readiness = module.readiness;
+        row.append(
+          el("td", "", readiness && Array.isArray(readiness.monitors) ? `${readiness.monitors.length} monitors` : "Not reported")
+        );
+        table.append(row);
+      });
+      nodes.detailBox.append(table);
+    } else {
+      nodes.detailBox.append(el("p", "cap-hint", "This capture holds no module results."));
+    }
+
+    if (detail.gaps.length) {
+      const gaps = el("ul", "cap-gaps");
+      detail.gaps.slice(0, 12).forEach((gap) => gaps.append(el("li", "", gapLabel(gap))));
+      nodes.detailBox.append(gaps);
+    }
+  }
+
+  function chooseBaseline(captureId) {
+    const others = state.captures.filter((item) => item.id !== captureId).map((item) => item.id);
+    if (!others.length) {
+      step("Import a second capture of this vehicle to compare against.", "warn");
+      return;
+    }
+    state.baselineId = others[0];
+    runCompare(captureId, state.baselineId);
+  }
+
+  async function runCompare(captureId, baselineId) {
+    try {
+      const payload = await fetchJson(
+        `/api/devices/${state.deviceId}/captures/compare?capture=${captureId}&baseline=${baselineId}`
+      );
+      state.compare = payload;
+      paintCompare();
+    } catch (error) {
+      step(error.message || String(error), "warn");
+    }
+  }
+
+  function paintCompare() {
+    nodes.exportBox.replaceChildren();
+    const compare = state.compare;
+    if (!compare) return;
+    nodes.exportBox.append(el("h3", "cap-card-title", "Health summary"));
+    const table = el("table", "cap-table");
+    const head = el("tr");
+    ["Signal", "Baseline", "This capture", "Change"].forEach((name) => {
+      const th = el("th", "", name);
+      th.scope = "col";
+      head.append(th);
+    });
+    table.append(head);
+    compare.signals.slice(0, 12).forEach((row) => {
+      const tr = el("tr");
+      tr.append(el("td", "", row.signal));
+      tr.append(el("td", "", String(row.baseline)));
+      tr.append(el("td", "", String(row.current)));
+      tr.append(el("td", "", row.delta_pct === null ? `${row.delta}` : `${row.delta} (${row.delta_pct}%)`));
+      table.append(tr);
+    });
+    nodes.exportBox.append(table);
+    if (compare.codes_added.length) {
+      nodes.exportBox.append(el("p", "cap-warn", `Codes added: ${compare.codes_added.join(", ")}`));
+    }
+    if (compare.codes_gone.length) {
+      nodes.exportBox.append(el("p", "cap-ok", `Codes gone: ${compare.codes_gone.join(", ")}`));
+    }
+    nodes.exportBox.append(el("p", "cap-note", compare.note));
+  }
+
+  async function exportCapture(captureId) {
+    try {
+      const payload = await fetchJson(`/api/captures/${captureId}/export`);
+      const blob = new Blob([JSON.stringify(payload.document, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = payload.filename;
+      link.click();
+      URL.revokeObjectURL(url);
+      step("Exported with the VIN redacted.", "ok");
+    } catch (error) {
+      step(error.message || String(error), "warn");
+    }
+  }
+
+  function destroy() {
+    destroyed = true;
+    cleanup.forEach((fn) => fn());
+    cleanup.length = 0;
+    if (nodes.shell && nodes.shell.parentNode) nodes.shell.parentNode.removeChild(nodes.shell);
+  }
+
+  build();
+  refresh();
+  return { refresh, destroy, element: root };
+}

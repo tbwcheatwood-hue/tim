@@ -121,6 +121,8 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
   /* ---------------------------------------------------------- plumbing ---- */
 
   function report(error, fallback) {
+    // A reply that lands after destroy() is not this workspace's news.
+    if (!mounted) return;
     const text = fallback || (error && error.message) || "Something went wrong.";
     if (typeof onError === "function") onError(error);
     setMessage(text, "fault");
@@ -128,7 +130,12 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
 
   async function request(path, options) {
     if (typeof fetchJson !== "function") throw new Error("No request helper was supplied");
-    const result = await fetchJson(path, options);
+    // Every request carries this module's abort signal, so a reply that arrives
+    // after the page moved cannot write into a workspace that is gone.
+    const opts = { ...(options || {}) };
+    if (!opts.signal) opts.signal = signal;
+    const result = await fetchJson(path, opts);
+    if (!mounted) throw new DOMException("The workspace was closed", "AbortError");
     // Accept either the raw payload or a {ok, status, data} envelope.
     if (result && typeof result === "object" && "ok" in result && "data" in result) {
       if (!result.ok) {
@@ -432,8 +439,10 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     list.forEach((device) => {
       const option = document.createElement("option");
       option.value = String(device.id);
+      const name = String(device.name || `Vehicle ${device.id}`);
       const label = [device.year, device.make, device.model].filter(Boolean).join(" ");
-      option.textContent = label ? `${device.name} — ${label}` : String(device.name || `Vehicle ${device.id}`);
+      // The name usually already holds the identity: do not print it twice.
+      option.textContent = label && !name.includes(label) ? `${name} — ${label}` : name;
       if (String(device.id) === state.deviceId) option.selected = true;
       nodes.switcher.append(option);
     });
@@ -598,40 +607,53 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
   async function loadDevices() {
     try {
       const devices = await request("/api/devices");
+      if (!mounted) return;
       state.devices = Array.isArray(devices) ? devices : [];
     } catch (error) {
+      if (!mounted) return;
       state.devices = [];
     }
+    if (!mounted) return;
     renderSwitcher();
   }
 
   async function loadVehicle() {
     try {
       const vehicle = await request(`/api/devices/${state.deviceId}/vehicle`);
+      if (!mounted) return;
       state.vehicle = vehicle && typeof vehicle === "object" ? vehicle : {};
     } catch (error) {
+      if (!mounted) return;
       state.vehicle = {};
       report(error, "The vehicle profile could not be loaded.");
     }
+    if (!mounted) return;
     renderVehicle();
   }
 
   async function loadRecordings() {
     try {
       const payload = await request(`/api/devices/${state.deviceId}/telemetry/recordings`);
+      if (!mounted) return;
       state.recordings = (payload && payload.recordings) || [];
     } catch (error) {
+      if (!mounted) return;
       state.recordings = [];
     }
+    if (!mounted) return;
     renderRecordings();
   }
 
   async function loadReplay() {
     try {
-      state.replay = await request(`/api/devices/${state.deviceId}/telemetry/replay`);
+      const replay = await request(`/api/devices/${state.deviceId}/telemetry/replay`);
+      if (!mounted) return;
+      state.replay = replay;
     } catch (error) {
+      if (!mounted) return;
       state.replay = null;
     }
+    if (!mounted) return;
     renderReplay();
     scheduleReplayPoll();
   }
@@ -642,12 +664,14 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
       replayTimer = null;
     }
     if (!mounted) return;
-    const active = Boolean(state.replay && state.replay.active);
+    // Only a running replay is polled. An idle workspace does not keep a timer
+    // alive: nothing here needs to ask the server again until a replay starts.
+    if (!(state.replay && state.replay.active)) return;
     replayTimer = setTimeout(async () => {
       replayTimer = null;
       if (!mounted) return;
       await loadReplay();
-    }, active ? 2000 : 15000);
+    }, 2000);
   }
 
   async function saveVehicle() {

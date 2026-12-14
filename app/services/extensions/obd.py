@@ -1105,6 +1105,10 @@ class TelemetryRecorder:
 
     def stop(self) -> dict:
         if self.active:
+            # A recording that ends while the link is down still has to keep
+            # that hole in its summary.
+            if self._gap_open is not None:
+                self.close_gap(self.device_id or 0)
             self.flush()
         device_id = self.device_id
         payload = {
@@ -1330,8 +1334,14 @@ async def _replay_loop(controller: ReplayController) -> None:
         rows = db.list_telemetry_samples(session_id)
         events = db.dtc_events_for_session(session_id)
         groups: list[tuple[float, dict]] = []
+        gap_times: set[float] = set()
         for row in rows:
             ts = float(row["ts"])
+            # A disconnect is a hole in the record, not a PID. It is published
+            # as its own event so no view can plot a marker as a signal.
+            if str(row["pid"]) == "__gap__":
+                gap_times.add(ts)
+                continue
             if groups and abs(groups[-1][0] - ts) < 1e-6:
                 groups[-1][1][row["pid"]] = row["value"]
             else:
@@ -1341,6 +1351,8 @@ async def _replay_loop(controller: ReplayController) -> None:
         start_ts = groups[0][0]
         previous = controller.start_position
         event_cursor = 0
+        gap_queue = sorted(gap_times)
+        gap_cursor = 0
         for ts, pids in groups:
             if controller.stop_requested:
                 break
@@ -1358,6 +1370,21 @@ async def _replay_loop(controller: ReplayController) -> None:
                 break
             controller.position = position
             controller.ticks += 1
+            while gap_cursor < len(gap_queue) and gap_queue[gap_cursor] <= ts:
+                gap_ts = gap_queue[gap_cursor]
+                gap_cursor += 1
+                if gap_ts < start_ts + controller.start_position - 1e-6:
+                    continue
+                await bus.publish(device_id, {
+                    "type": "replay_gap",
+                    "device_id": device_id,
+                    "session_id": session_id,
+                    "replay": True,
+                    "position": round(max(0.0, gap_ts - start_ts), 3),
+                    "captured_at": datetime.fromtimestamp(gap_ts, timezone.utc).isoformat(timespec="milliseconds"),
+                    "pids": {},
+                    "source_mode": "replay",
+                })
             await bus.publish(device_id, {
                 "type": "telemetry_tick",
                 "device_id": device_id,

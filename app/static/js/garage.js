@@ -10,6 +10,9 @@ import { createBay } from "/static/js/bay.js";
 import { createDiagnose } from "/static/js/diagnose.js";
 import { createVehicle } from "/static/js/vehicle.js";
 import { createFuelMap } from "/static/js/fuelmap.js";
+import { createModuleScan } from "/static/js/module_scan.js";
+import { createObservedMap } from "/static/js/observed_map.js";
+import { createCaptures } from "/static/js/captures.js";
 
 const body = document.body;
 const deviceId = body.dataset.deviceId || "";
@@ -70,8 +73,14 @@ function showWorkspace(name, { focus = false } = {}) {
     if (on && focus) button.focus();
   });
   if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
-  if (name === "diagnose") diagnose.refresh();
-  if (name === "vehicle") vehicle.refresh();
+  if (name === "diagnose") {
+    diagnose.refresh();
+    moduleScan.refresh();
+  }
+  if (name === "vehicle") {
+    vehicle.refresh();
+    captures.refresh();
+  }
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -273,8 +282,19 @@ const vehicle = createVehicle({
   deviceId,
   fetchJson,
   onError: (error) => note(error.message || String(error)),
-  onSwitchDevice: (id) => {
-    if (id && String(id) !== String(deviceId)) location.href = `/devices/${id}`;
+  onSwitchDevice: async (id) => {
+    if (!id || String(id) === String(deviceId)) return;
+    // End the old vehicle's recording before the page moves, so a log cannot
+    // attach to the profile the user is leaving.
+    try {
+      // Stop unconditionally: the recorder is safe to stop when idle, and a
+      // recording started by another path must not outlive the switch.
+      await fetch(`/api/devices/${deviceId}/telemetry/record/stop`, { method: "POST", keepalive: true });
+      await fetch(`/api/devices/${deviceId}/provider/switch`, { method: "POST", keepalive: true });
+    } catch (error) {
+      // The page still moves; the server releases the adapter on its own stop.
+    }
+    location.href = `/devices/${id}`;
   },
 });
 
@@ -285,19 +305,45 @@ const fuelmap = createFuelMap({
   onError: (error) => note(error.message || String(error)),
 });
 
+const moduleScan = createModuleScan({
+  root: byId("module-scan-root"),
+  deviceId,
+  fetchJson,
+  onError: (error) => note(error.message || String(error)),
+});
+
+const observedMap = createObservedMap({
+  root: byId("observed-map-root"),
+  deviceId,
+  fetchJson,
+  onError: (error) => note(error.message || String(error)),
+});
+
+const captures = createCaptures({
+  root: byId("capture-root"),
+  deviceId,
+  fetchJson,
+  onError: (error) => note(error.message || String(error)),
+});
+
 function showLabMode(mode) {
-  const fuel = mode === "fuelmap";
-  const shell = byId("lab-shell-3d");
-  if (shell) shell.hidden = fuel;
-  const root = byId("fuelmap-root");
-  if (root) root.hidden = !fuel;
+  const panels = {
+    "3d": byId("lab-shell-3d"),
+    fuelmap: byId("fuelmap-root"),
+    observed: byId("observed-map-root"),
+  };
+  Object.entries(panels).forEach(([key, node]) => {
+    if (node) node.hidden = key !== mode;
+  });
   document.querySelectorAll("[data-lab-mode]").forEach((button) => {
     const on = button.dataset.labMode === mode;
     button.setAttribute("aria-selected", on ? "true" : "false");
     button.classList.toggle("active", on);
   });
-  if (fuel) {
+  if (mode === "fuelmap") {
     fuelmap.refresh();
+  } else if (mode === "observed") {
+    observedMap.refresh();
   } else {
     window.dispatchEvent(new Event("resize"));
   }

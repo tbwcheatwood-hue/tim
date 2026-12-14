@@ -1,0 +1,82 @@
+/* Imported Honda captures. Every rule is scoped to the panel mount. */
+
+.capture-workspace {
+  margin: 12px;
+  padding: 14px;
+  border: 1px solid #2c3644;
+  border-radius: 12px;
+  background: #12171d;
+  color: #d8e0e8;
+}
+
+.capture-workspace .cap-head { margin-bottom: 10px; }
+.capture-workspace .cap-title { margin: 0 0 4px; font-size: 1.15rem; }
+.capture-workspace .cap-lede { margin: 0 0 8px; color: #9aa6b2; line-height: 1.4; }
+.capture-workspace .cap-status { margin: 0; color: #9cc7ff; min-height: 1.4em; }
+.capture-workspace .cap-status[data-tone="warn"] { color: #ffcf70; }
+.capture-workspace .cap-status[data-tone="ok"] { color: #8fe0b0; }
+
+.capture-workspace .cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.capture-workspace .cap-file-label { color: #9aa6b2; }
+
+.capture-workspace .cap-btn {
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid #3d6ea6;
+  border-radius: 8px;
+  background: #16202b;
+  color: #d8e0e8;
+  cursor: pointer;
+}
+.capture-workspace .cap-btn:focus-visible { outline: 3px solid #ffb300; outline-offset: 2px; }
+.capture-workspace .cap-import { border-color: #3f7d5a; }
+
+.capture-workspace .cap-list { display: grid; gap: 10px; margin: 10px 0; }
+
+.capture-workspace .cap-card {
+  padding: 10px 12px;
+  border: 1px solid #26313d;
+  border-radius: 10px;
+  background: #161d25;
+}
+.capture-workspace .cap-card-title { margin: 0 0 4px; font-size: 1rem; }
+.capture-workspace .cap-meta { margin: 0 0 6px; color: #9aa6b2; font-size: 0.9rem; }
+.capture-workspace .cap-hint { color: #9aa6b2; margin: 6px 0; }
+.capture-workspace .cap-note { color: #8b96a3; font-size: 0.88rem; margin: 10px 0 0; }
+.capture-workspace .cap-warn { color: #ffcf70; margin: 6px 0; }
+.capture-workspace .cap-ok { color: #8fe0b0; margin: 6px 0; }
+
+.capture-workspace .cap-detail,
+.capture-workspace .cap-export {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #26313d;
+}
+
+.capture-workspace .cap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.capture-workspace .cap-table th,
+.capture-workspace .cap-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #26313d;
+  text-align: left;
+}
+.capture-workspace .cap-table th { color: #9aa6b2; font-weight: 600; }
+
+.capture-workspace .cap-gaps { margin: 6px 0; padding-left: 18px; color: #9aa6b2; }
+
+@media (max-width: 430px) {
+  .capture-workspace { margin: 8px; padding: 10px; }
+}
+
+.capture-workspace[hidden] { display: none; }

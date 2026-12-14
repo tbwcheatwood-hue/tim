@@ -122,7 +122,14 @@ def classify_codes(source: dict) -> dict:
     raw_mil = source.get("mil")
     # No session, or an adapter that does not report the lamp: unknown, not off.
     mil = None if raw_mil is None else bool(raw_mil)
-    confirmed_count = int(_num(source.get("confirmed_count")) or len((source.get("codes") or {}).get("stored") or []))
+    raw_confirmed = _num(source.get("confirmed_count"))
+    # A reported 0 is a fact, not a missing value: only fall back to the stored
+    # list when the ECU said nothing at all.
+    confirmed_count = (
+        int(raw_confirmed)
+        if raw_confirmed is not None
+        else len((source.get("codes") or {}).get("stored") or [])
+    )
     raw = source.get("codes") or {}
     sections: dict[str, list[dict]] = {"stored": [], "pending": [], "permanent": []}
 
@@ -217,8 +224,10 @@ def readiness(source: dict) -> dict:
         summary = "The ECU did not report monitor status."
     elif not_ready_count:
         summary = f"{not_ready_count} monitor(s) have not finished running since the codes were cleared."
-    else:
+    elif ready_count:
         summary = "Every supported monitor has finished running since the codes were cleared."
+    else:
+        summary = "The ECU reported no supported monitor, so there is no readiness result to report."
     return {
         "ignition": ignition,
         "standard": standard,
@@ -312,6 +321,12 @@ def _mode06_row(raw: dict, index: int) -> dict:
     near = bool(trustworthy and result == "pass" and near_limit(value, min_limit, max_limit))
     if result == "incomplete" and min_limit in (None, 0.0) and max_limit in (None, 0.0):
         note = "The ECU reported value and limits as zero: the monitor has not produced a result."
+    elif result == "incomplete":
+        # A missing value or a missing limit must never read as "inside the limit".
+        note = (
+            "The ECU did not report a usable value and limit for this test, so it is "
+            "neither a pass nor a fail."
+        )
     elif not trustworthy:
         note = "Decoded value is not trustworthy: " + "; ".join(reasons) + "."
     elif near:

@@ -1,0 +1,350 @@
+/*
+ * Telemetry and Interface Module (T.I.M.) — Observed Engine Map styles.
+ *
+ * Every rule is scoped under `.observed-map-workspace` (the mount class) so the
+ * panel can sit inside the Lab & Manual workspace without touching the rest of
+ * the page. Slate = normal, amber = thin data, grey hatch = no data.
+ */
+
+.observed-map-workspace {
+  --om-bg: #0d1116;
+  --om-panel: #121820;
+  --om-panel-2: #18202a;
+  --om-line: #263140;
+  --om-text: #e8eef5;
+  --om-muted: #9aa8b6;
+  --om-covered: #2f6f52;
+  --om-covered-2: #3f8f69;
+  --om-thin: #7a5a1c;
+  --om-thin-2: #a8791f;
+  --om-none: #1a212a;
+  --om-info: #6aa8e8;
+  display: block;
+  color: var(--om-text);
+  background: var(--om-bg);
+  font-size: 0.95rem;
+  line-height: 1.45;
+  padding: 14px;
+}
+
+.observed-map-workspace[hidden] {
+  display: none;
+}
+
+.observed-map-workspace * {
+  box-sizing: border-box;
+}
+
+.observed-map-workspace .om-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------- head ---- */
+
+.observed-map-workspace .om-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.observed-map-workspace .om-title {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: 0.02em;
+}
+
+.observed-map-workspace .om-sub {
+  margin: 0;
+  color: var(--om-muted);
+  max-width: 78ch;
+}
+
+.observed-map-workspace .om-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 4px solid var(--om-info);
+  background: var(--om-panel);
+  color: #cfe0f2;
+  font-size: 0.9rem;
+}
+
+.observed-map-workspace .om-message {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--om-line);
+  border-radius: 6px;
+  background: var(--om-panel);
+  color: var(--om-muted);
+}
+
+.observed-map-workspace .om-message[data-tone="warn"] {
+  border-color: var(--om-thin-2);
+  color: #ffcf70;
+}
+
+.observed-map-workspace .om-message[hidden] {
+  display: none;
+}
+
+/* ------------------------------------------------------------ controls ---- */
+
+.observed-map-workspace .om-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.observed-map-workspace .om-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1 1 260px;
+}
+
+.observed-map-workspace .om-picker-label {
+  color: var(--om-muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.observed-map-workspace .om-select {
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 1px solid var(--om-line);
+  border-radius: 8px;
+  background: var(--om-panel-2);
+  color: var(--om-text);
+  font: inherit;
+}
+
+.observed-map-workspace .om-views {
+  display: flex;
+  gap: 8px;
+}
+
+.observed-map-workspace .om-btn {
+  min-height: 48px;
+  min-width: 48px;
+  padding: 10px 18px;
+  border: 1px solid var(--om-line);
+  border-radius: 8px;
+  background: var(--om-panel-2);
+  color: var(--om-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.observed-map-workspace .om-btn:hover {
+  border-color: var(--om-info);
+}
+
+.observed-map-workspace .om-btn[aria-pressed="true"],
+.observed-map-workspace .om-btn.active {
+  border-color: var(--om-covered-2);
+  background: #16302a;
+  color: #bff0d6;
+}
+
+.observed-map-workspace .om-btn:focus-visible,
+.observed-map-workspace .om-select:focus-visible {
+  outline: 3px solid var(--om-info);
+  outline-offset: 2px;
+}
+
+.observed-map-workspace .om-meta {
+  margin: 0;
+  color: var(--om-muted);
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* -------------------------------------------------------------- legend ---- */
+
+.observed-map-workspace .om-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--om-muted);
+  font-size: 0.85rem;
+}
+
+.observed-map-workspace .om-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.observed-map-workspace .om-legend-item::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--om-line);
+}
+
+.observed-map-workspace .om-legend-item.om-tone-none::before {
+  background: var(--om-none);
+}
+
+.observed-map-workspace .om-legend-item.om-tone-thin::before {
+  background: var(--om-thin-2);
+}
+
+.observed-map-workspace .om-legend-item.om-tone-covered::before {
+  background: var(--om-covered-2);
+}
+
+/* ---------------------------------------------------------------- grid ---- */
+
+.observed-map-workspace .om-grid-wrap {
+  overflow: auto;
+  max-width: 100%;
+  border: 1px solid var(--om-line);
+  border-radius: 8px;
+  background: var(--om-panel);
+  padding: 6px;
+}
+
+.observed-map-workspace .om-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.observed-map-workspace .om-caption {
+  caption-side: top;
+  text-align: left;
+  padding: 4px 6px 8px;
+  color: var(--om-muted);
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.observed-map-workspace .om-table th {
+  position: sticky;
+  background: var(--om-panel-2);
+  color: var(--om-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 8px 6px;
+  border: 1px solid var(--om-line);
+  z-index: 1;
+}
+
+.observed-map-workspace .om-table thead th {
+  top: 0;
+}
+
+.observed-map-workspace .om-table .om-corner,
+.observed-map-workspace .om-table tbody th {
+  left: 0;
+  min-width: 64px;
+}
+
+.observed-map-workspace .om-table td {
+  min-width: 62px;
+  height: 44px;
+  padding: 4px 6px;
+  border: 1px solid var(--om-line);
+  text-align: center;
+  vertical-align: middle;
+  background: var(--om-panel-2);
+}
+
+.observed-map-workspace .om-cell {
+  position: relative;
+}
+
+.observed-map-workspace .om-count {
+  display: block;
+  font-size: 0.82rem;
+  line-height: 1.2;
+  color: rgba(232, 238, 245, 0.92);
+}
+
+.observed-map-workspace .om-mean {
+  display: block;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: rgba(232, 238, 245, 0.66);
+}
+
+/* Empty cells are visibly empty: a hatch, never a number. */
+.observed-map-workspace .om-cell.om-tone-none,
+.observed-map-workspace .om-tone-none.om-cell {
+  background-color: var(--om-none);
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(154, 168, 182, 0.12) 0,
+    rgba(154, 168, 182, 0.12) 1px,
+    transparent 1px,
+    transparent 7px
+  );
+  color: var(--om-muted);
+}
+
+.observed-map-workspace .om-cell.om-tone-thin {
+  background-color: var(--om-thin);
+}
+
+.observed-map-workspace .om-cell.om-tone-covered {
+  background-color: var(--om-covered);
+}
+
+.observed-map-workspace[data-view="numbers"] .om-cell.om-tone-covered {
+  background-color: #1d3b31;
+}
+
+.observed-map-workspace[data-view="numbers"] .om-cell.om-tone-thin {
+  background-color: #2a2415;
+}
+
+.observed-map-workspace .om-hint {
+  margin: 8px;
+  color: var(--om-muted);
+}
+
+.observed-map-workspace .om-foot {
+  margin: 0;
+  color: var(--om-muted);
+  font-size: 0.85rem;
+}
+
+/* --------------------------------------------------------- narrow view ---- */
+
+@media (max-width: 520px) {
+  .observed-map-workspace {
+    padding: 10px;
+  }
+
+  .observed-map-workspace .om-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .observed-map-workspace .om-views {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .observed-map-workspace .om-table td,
+  .observed-map-workspace .om-table th {
+    min-width: 44px;
+    padding: 3px 4px;
+  }
+
+  .observed-map-workspace .om-count {
+    font-size: 0.74rem;
+  }
+}

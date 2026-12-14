@@ -30,6 +30,7 @@ from app.services.diagnostic_service import (
     stop_tree,
 )
 from app.services.diagnose_service import diagnostics_payload
+from app.services.providers import AdapterBusy, ProviderUnavailable, ReadOnlyViolation
 from app.services.dtc_dictionary import get_dtc, list_dtcs
 from app.services.extensions.obd import (
     manager,
@@ -47,7 +48,9 @@ from app.services.extensions.voice import (
     stop_host_listener,
     transcribe_bytes,
 )
+from app.services import capture_import, module_scan as module_scan_service, observed_map
 from app.services.features import probe
+from app.services.providers import registry as provider_registry
 from app.services import fuel_map as fuel_map_service
 from app.services.garage_bus import bus
 from app.services.manual_service import ingest_pdf, manual_path, reindex_device, reindex_manual
@@ -1561,7 +1564,9 @@ def _ai_region_note(analysis: dict, map_row: dict) -> str | None:
         "tune is safe."
     )
     try:
-        return ai_manager.ask(question, context)
+        # The note is optional: never let a slow model delay the deterministic
+        # analysis for longer than the model timeout T.I.M. is configured with.
+        return ai_manager.ask(question, context, timeout=min(4.0, float(getattr(settings, "llm_timeout", 2.5))))
     except Exception:  # noqa: BLE001 -- the model is optional
         return None
 
@@ -1729,6 +1734,108 @@ def api_revision_export(revision_id: int):
     revision = _revision_or_404(revision_id)
     map_row = _map_or_404(revision["map_id"])
     return {"ok": True, "export": fuel_map_service.export_payload(map_row, revision)}
+
+
+# ------------------------------------------------- vehicles, modules, captures ----
+
+
+@app.get("/api/devices/{device_id}/provider")
+def api_provider(device_id: int):
+    _device_or_404(device_id)
+    return provider_registry.status(device_id)
+
+
+@app.post("/api/devices/{device_id}/provider/switch")
+def api_provider_switch(device_id: int):
+    _device_or_404(device_id)
+    try:
+        return provider_registry.switch(device_id)
+    except AdapterBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/devices/{device_id}/modules")
+def api_modules(device_id: int):
+    _device_or_404(device_id)
+    return module_scan_service.latest(device_id)
+
+
+@app.post("/api/devices/{device_id}/modules/scan")
+def api_modules_scan(device_id: int):
+    _device_or_404(device_id)
+    try:
+        return module_scan_service.scan(device_id)
+    except ReadOnlyViolation as exc:  # pragma: no cover - the guard fires first
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ProviderUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/devices/{device_id}/observed-map")
+def api_observed_map(device_id: int, signal: str = "rpm"):
+    _device_or_404(device_id)
+    return observed_map.build(device_id, signal)
+
+
+@app.get("/api/devices/{device_id}/captures")
+def api_captures(device_id: int):
+    _device_or_404(device_id)
+    rows = db.list_captures(device_id)
+    return {
+        "captures": [
+            {
+                "id": row["id"],
+                "device_id": row["device_id"],
+                "kind": row["kind"],
+                "filename": row["filename"],
+                "samples": row["rows"],
+                "created_at": row["created_at"],
+                "provider": row["payload"]["provider"],
+                "vehicle": row["payload"]["vehicle"],
+                "modules": len(row["payload"].get("modules") or []),
+            }
+            for row in rows
+        ]
+    }
+
+
+@app.post("/api/devices/{device_id}/captures")
+async def api_capture_upload(device_id: int, file: UploadFile = File(...)):
+    _device_or_404(device_id)
+    data = await _read_upload(file, 32 * 1024 * 1024, "capture")
+    try:
+        row = await run_in_threadpool(capture_import.store, device_id, file.filename or "capture.json", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "capture": {"id": row["id"], "kind": row["kind"], "filename": row["filename"],
+                                      "samples": row["rows"], "vehicle": row["payload"]["vehicle"]}}
+
+
+@app.get("/api/devices/{device_id}/captures/compare")
+def api_capture_compare(device_id: int, capture: int, baseline: int):
+    _device_or_404(device_id)
+    try:
+        return capture_import.compare(device_id, capture, baseline)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/captures/{capture_id}")
+def api_capture(capture_id: int):
+    try:
+        return capture_import.detail(capture_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/captures/{capture_id}/export")
+def api_capture_export(capture_id: int):
+    try:
+        return capture_import.export(capture_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/sw.js")

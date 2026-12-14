@@ -14,9 +14,12 @@ If a figure is not in the verified specs or the live PIDs, say it is not verifie
 """
 
 
-def ask(question: str, context: str) -> str | None:
+def ask(question: str, context: str, timeout: float | None = None, cancel=None) -> str | None:
+    """One bounded question. `cancel` is a threading.Event the caller may set."""
+    if cancel is not None and getattr(cancel, "is_set", lambda: False)():
+        return None
     prompt = f"{SHOP_FLOOR_PROMPT}\nContext:\n{context}\n\nQuestion: {question}\nAnswer:"
-    return complete(prompt)
+    return complete(prompt, timeout=timeout, cancel=cancel)
 
 
 def messages_for(question: str, context: str) -> list[dict]:

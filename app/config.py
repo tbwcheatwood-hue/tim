@@ -22,6 +22,8 @@ class Settings:
         self.poll_hz = float(os.environ.get("TIM_OBD_HZ", "8"))
         self.ring_seconds = int(os.environ.get("TIM_RING_SECONDS", "300"))
         self.llm_base_url = os.environ.get("TIM_LLM_BASE_URL", "http://127.0.0.1:1234/v1")
+        # Optional, separately installed Honda bridge. Empty means generic OBD-II only.
+        self.honda_provider = os.environ.get("TIM_HONDA_PROVIDER", "").strip()
         self.ollama_url = os.environ.get("TIM_OLLAMA_URL", "http://127.0.0.1:11434")
         self.llm_timeout = float(os.environ.get("TIM_LLM_TIMEOUT", "2.5"))
         self.whisper_model = os.environ.get("TIM_WHISPER_MODEL", "base.en")

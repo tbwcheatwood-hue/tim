@@ -206,6 +206,10 @@ def _iter_pages(pages) -> list[tuple[int, str, str]]:
 def extract_specs_from_pages(vehicle_id: int, manual_id: int, pages) -> list[dict]:
     """Reads torque and fluid-capacity values page by page into the spec sheet."""
     stored: list[dict] = []
+    # A manual often prints the same torque twice, "8.5 Nm (6.3 ft-lb)". The
+    # first value is the manual's own figure; the bracketed conversion must not
+    # overwrite it, or the stored unit flips to the secondary one.
+    seen: set[tuple[str, str]] = set()
     for page_num, text, heading in _iter_pages(pages):
         if not text:
             continue
@@ -226,6 +230,9 @@ def extract_specs_from_pages(vehicle_id: int, manual_id: int, pages) -> list[dic
                     category = "torque" if name == "torque" else classify_spec(key)
                     if name == "capacity" and category not in {"capacity", "fluid"}:
                         category = "capacity"
+                    if (category, key) in seen:
+                        continue
+                    seen.add((category, key))
                     row = db.upsert_vehicle_spec(
                         vehicle_id,
                         category,

@@ -434,6 +434,14 @@ def decide(revision: dict, baseline: list, r: int, c: int, action: str) -> tuple
                 return cells, decisions, history
         raise ValueError("There is no earlier decision to undo for that cell")
 
+    if action in {"accept", "reject"} and decision.get("status") == "held":
+        # The rule layer refused to propose a value here (thin data, disagreeing
+        # sensors, wrong calibration, missing limits). A reviewer cannot turn
+        # that into an accepted change.
+        raise ValueError(
+            f"Cell {r},{c} was held: {decision.get('reason') or 'the evidence was not good enough'}"
+        )
+
     history.append({"key": key, "decision": dict(decision), "cells_value": cells[r][c]})
     if action == "accept":
         decisions[key] = {**decision, "status": "accepted"}

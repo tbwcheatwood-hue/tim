@@ -108,7 +108,33 @@ export function summarise(payload) {
     mode06: (payload && Array.isArray(payload.mode06) ? payload.mode06.length : 0),
     frames: (payload && Array.isArray(payload.freeze_frames) ? payload.freeze_frames.length : 0),
     source: (payload && payload.source && payload.source.kind) || "none",
+    // Nothing was read when no session was open: zero codes is not a result.
+    codesRead: Boolean(payload && payload.source && payload.source.kind && payload.source.kind !== "none"),
   };
+}
+
+/**
+ * The summary line, as separate pieces.
+ *
+ * Exported so the wording can be checked without a DOM. A session that never
+ * read the codes says "Codes not read", not "0 stored · 0 pending".
+ */
+export function summaryBits(payload) {
+  const counts = summarise(payload);
+  const bits = [counts.mil === null ? "MIL unknown" : counts.mil ? "MIL on" : "MIL off"];
+  if (counts.codesRead) {
+    bits.push(`${counts.stored} stored`, `${counts.pending} pending`, `${counts.permanent} permanent`);
+  } else {
+    bits.push("Codes not read");
+  }
+  bits.push(`${counts.ready} ready / ${counts.notReady} not ready / ${counts.notSupported} not supported`);
+  bits.push(`${counts.mode06} Mode 06 rows`);
+  bits.push(counts.source === "none" ? "No session" : `Source: ${counts.source}`);
+  return bits;
+}
+
+export function codesEmptyText(payload) {
+  return summarise(payload).codesRead ? "None reported" : "Not read: no session was open.";
 }
 
 function el(tag, className, text) {
@@ -217,16 +243,7 @@ export function createDiagnose({ root, deviceId, fetchJson, onError, onStartTree
   /* ---------------------------------------------------------- render ---- */
 
   function renderSummary(payload) {
-    const counts = summarise(payload);
-    const bits = [];
-    bits.push(counts.mil === null ? "MIL unknown" : counts.mil ? "MIL on" : "MIL off");
-    bits.push(`${counts.stored} stored`);
-    bits.push(`${counts.pending} pending`);
-    bits.push(`${counts.permanent} permanent`);
-    bits.push(`${counts.ready} ready / ${counts.notReady} not ready / ${counts.notSupported} not supported`);
-    bits.push(`${counts.mode06} Mode 06 rows`);
-    bits.push(counts.source === "none" ? "No session" : `Source: ${counts.source}`);
-    summary.textContent = bits.join(" · ");
+    summary.textContent = summaryBits(payload).join(" · ");
     const hasStored = (payload && payload.codes && (payload.codes.stored || []).length > 0) || false;
     treeButton.disabled = !hasStored;
     treeButton.title = hasStored
@@ -250,7 +267,7 @@ export function createDiagnose({ root, deviceId, fetchJson, onError, onStartTree
       head.append(el("h3", "diag-group-title", title), el("span", "diag-count", String(rows.length)));
       group.append(head, el("p", "diag-note", note));
       if (!rows.length) {
-        group.append(el("p", "diag-empty", "None reported"));
+        group.append(el("p", "diag-empty", codesEmptyText(payload)));
       } else {
         const list = el("ul", "diag-code-list");
         for (const row of rows) {

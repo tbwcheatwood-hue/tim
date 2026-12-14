@@ -5,6 +5,9 @@
   <link rel="stylesheet" href="/static/css/diagnose.css">
   <link rel="stylesheet" href="/static/css/vehicle.css">
   <link rel="stylesheet" href="/static/css/fuelmap.css">
+  <link rel="stylesheet" href="/static/css/module_scan.css">
+  <link rel="stylesheet" href="/static/css/observed_map.css">
+  <link rel="stylesheet" href="/static/css/capture.css">
 {% endblock %}
 {% block body_attrs %}data-device-id="{{ device.id }}" data-model="{{ device.model3d_id }}" data-custom="{{ device.custom_model or '' }}" data-hud="{{ 1 if hud else 0 }}"{% endblock %}
 {% block body %}
@@ -39,6 +42,7 @@
 
   <section id="ws-diagnose" class="workspace" data-workspace-panel="diagnose" role="tabpanel" aria-label="Diagnose" hidden>
     <div id="diagnose-root" class="diagnose-workspace"></div>
+    <div id="module-scan-root" class="module-scan-workspace"></div>
     <div class="row diagnose-actions">
       <button id="snapshot-btn" class="tactile olive" type="button">Snapshot &amp; Diagnose</button>
     </div>
@@ -51,6 +55,7 @@
     <div class="workspace-nav lab-mode-nav" role="tablist" aria-label="Lab mode">
       <button type="button" role="tab" id="lab-mode-3d" data-lab-mode="3d" aria-selected="true" aria-controls="lab-shell-3d" class="active">3D &amp; manual</button>
       <button type="button" role="tab" id="lab-mode-fuelmap" data-lab-mode="fuelmap" aria-selected="false" aria-controls="fuelmap-root">Fuel map lab</button>
+      <button type="button" role="tab" id="lab-mode-observed" data-lab-mode="observed" aria-selected="false" aria-controls="observed-map-root">Observed engine map</button>
     </div>
     <div class="shell lab-shell" id="lab-shell-3d" role="tabpanel" aria-label="3D and manual">
       <section class="stage">
@@ -134,6 +139,7 @@
 
   <section id="ws-vehicle" class="workspace" data-workspace-panel="vehicle" role="tabpanel" aria-label="Vehicle and logs" hidden>
     <div id="vehicle-root" class="vehicle-workspace"></div>
+    <div id="capture-root" class="capture-workspace"></div>
     <nav id="build-tabs" class="tab-bar" role="tablist" aria-label="Shop tools">
       <button type="button" class="tactile" data-tab="maintenance">Maintenance</button>
       <button type="button" class="tactile" data-tab="specs">Specs</button>
@@ -205,6 +211,7 @@
 </aside>
     </div>
     <div id="fuelmap-root" class="fuelmap-workspace" role="tabpanel" aria-label="Fuel map lab" hidden></div>
+    <div id="observed-map-root" class="observed-map-workspace" role="tabpanel" aria-label="Observed engine map" hidden></div>
   </section>
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.min.js" } }

@@ -1,0 +1,357 @@
+/*
+ * Telemetry and Interface Module (T.I.M.) — module overview styles.
+ *
+ * Every rule is scoped under .module-scan-workspace. Colours are local so the
+ * panel reads the same in the dark workspace and never depends on another
+ * workspace's sheet. State is always carried by text as well as colour.
+ */
+
+.module-scan-workspace {
+  --ms-bg: #10151a;
+  --ms-panel: #161c23;
+  --ms-panel-2: #1c232b;
+  --ms-line: #2b3540;
+  --ms-text: #e6edf3;
+  --ms-muted: #9aa6b2;
+  --ms-ok: #79d39f;
+  --ms-warn: #ffcf70;
+  --ms-alert: #ff9b9b;
+  --ms-honda: #9cc7ff;
+  --ms-accent: #78a9ff;
+  display: block;
+  color: var(--ms-text);
+  font: inherit;
+}
+
+.module-scan-workspace * {
+  box-sizing: border-box;
+}
+
+.module-scan-workspace .ms-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  background: var(--ms-bg);
+  border: 1px solid var(--ms-line);
+  border-radius: 12px;
+}
+
+.module-scan-workspace .ms-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.module-scan-workspace .ms-title {
+  margin: 0 0 4px;
+  font-size: 1.05rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.module-scan-workspace .ms-lede {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--ms-muted);
+  line-height: 1.45;
+  font-size: 0.92rem;
+}
+
+.module-scan-workspace .ms-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.module-scan-workspace .ms-btn {
+  min-height: 48px;
+  min-width: 48px;
+  padding: 0 16px;
+  border: 1px solid var(--ms-line);
+  border-radius: 8px;
+  background: var(--ms-panel-2);
+  color: var(--ms-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.module-scan-workspace .ms-btn:hover:not(:disabled) {
+  border-color: var(--ms-accent);
+}
+
+.module-scan-workspace .ms-btn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.module-scan-workspace .ms-primary {
+  background: #21384f;
+  border-color: #3d6ea6;
+  font-weight: 600;
+}
+
+.module-scan-workspace .ms-btn:focus-visible,
+.module-scan-workspace .ms-module-head:focus-visible {
+  outline: 3px solid var(--ms-accent);
+  outline-offset: 2px;
+}
+
+.module-scan-workspace .ms-guards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.module-scan-workspace .ms-guard {
+  padding: 4px 10px;
+  border: 1px solid var(--ms-line);
+  border-radius: 999px;
+  color: var(--ms-muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+
+.module-scan-workspace .ms-status {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 4px solid var(--ms-line);
+  border-radius: 6px;
+  background: var(--ms-panel);
+  color: var(--ms-muted);
+  font-size: 0.9rem;
+  min-height: 24px;
+}
+
+.module-scan-workspace .ms-status[data-tone="warn"] {
+  border-left-color: var(--ms-warn);
+  color: var(--ms-warn);
+}
+
+.module-scan-workspace .ms-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-line);
+  border-radius: 10px;
+  background: var(--ms-panel);
+}
+
+.module-scan-workspace .ms-provider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.module-scan-workspace .ms-provider-name {
+  font-weight: 600;
+}
+
+.module-scan-workspace .ms-provider-reason,
+.module-scan-workspace .ms-provider-stamp {
+  margin: 0;
+  color: var(--ms-muted);
+  font-size: 0.85rem;
+}
+
+.module-scan-workspace .ms-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.module-scan-workspace .ms-count {
+  padding: 8px 10px;
+  border: 1px solid var(--ms-line);
+  border-radius: 10px;
+  background: var(--ms-panel);
+}
+
+.module-scan-workspace .ms-count-value {
+  display: block;
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.module-scan-workspace .ms-count-label {
+  display: block;
+  color: var(--ms-muted);
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.module-scan-workspace .ms-count.ms-ok .ms-count-value { color: var(--ms-ok); }
+.module-scan-workspace .ms-count.ms-warn .ms-count-value { color: var(--ms-warn); }
+
+.module-scan-workspace .ms-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--ms-line);
+  border-radius: 999px;
+  font-size: 0.76rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.module-scan-workspace .ms-ok { border-color: #3f7d5a; color: var(--ms-ok); }
+.module-scan-workspace .ms-warn { border-color: #a8791f; color: var(--ms-warn); }
+.module-scan-workspace .ms-muted { color: var(--ms-muted); }
+.module-scan-workspace .ms-honda { border-color: #3d6ea6; color: var(--ms-honda); }
+.module-scan-workspace .ms-generic { border-color: #4a5561; color: #c3ced9; }
+
+.module-scan-workspace .ms-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.module-scan-workspace .ms-module {
+  border: 1px solid var(--ms-line);
+  border-radius: 10px;
+  background: var(--ms-panel);
+}
+
+.module-scan-workspace .ms-module[data-state="refused"],
+.module-scan-workspace .ms-module[data-state="timeout"] {
+  border-color: #6d5620;
+}
+
+.module-scan-workspace .ms-module-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.module-scan-workspace .ms-module-head::-webkit-details-marker {
+  display: none;
+}
+
+.module-scan-workspace .ms-module-name {
+  font-weight: 600;
+}
+
+.module-scan-workspace .ms-latency,
+.module-scan-workspace .ms-codes {
+  color: var(--ms-muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.module-scan-workspace .ms-module-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 12px 14px;
+  border-top: 1px solid var(--ms-line);
+}
+
+.module-scan-workspace .ms-detail {
+  margin: 8px 0 0;
+  color: var(--ms-muted);
+  line-height: 1.45;
+}
+
+.module-scan-workspace .ms-code-group {
+  padding: 8px 0;
+  border-top: 1px dashed var(--ms-line);
+}
+
+.module-scan-workspace .ms-code-title {
+  margin: 0 0 6px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ms-muted);
+}
+
+.module-scan-workspace .ms-code-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.module-scan-workspace .ms-code-table th,
+.module-scan-workspace .ms-code-table td {
+  text-align: left;
+  padding: 4px 8px 4px 0;
+  vertical-align: top;
+}
+
+.module-scan-workspace .ms-code-table th {
+  color: var(--ms-muted);
+  font-weight: 500;
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.module-scan-workspace .ms-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ms-warn);
+  white-space: nowrap;
+}
+
+.module-scan-workspace .ms-monitors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.88rem;
+}
+
+.module-scan-workspace .ms-monitors li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.module-scan-workspace .ms-empty {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--ms-line);
+  border-radius: 10px;
+  color: var(--ms-muted);
+}
+
+.module-scan-workspace .ms-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ms-muted);
+  font-size: 0.84rem;
+}
+
+@media (max-width: 640px) {
+  .module-scan-workspace .ms-shell {
+    padding: 10px;
+  }
+
+  .module-scan-workspace .ms-btn {
+    width: 100%;
+  }
+
+  .module-scan-workspace .ms-code-table {
+    display: block;
+    overflow-x: auto;
+  }
+}

@@ -186,16 +186,28 @@ def _complete_ollama(base: str, prompt: str, timeout: float) -> str | None:
         return (response.json().get("response") or "").strip() or None
 
 
-def complete(prompt: str, timeout: float | None = None) -> str | None:
+def _cancelled(cancel) -> bool:
+    """True when the caller has withdrawn the request."""
+    return bool(cancel is not None and getattr(cancel, "is_set", lambda: False)())
+
+
+def complete(prompt: str, timeout: float | None = None, cancel=None) -> str | None:
     """Returns a local completion, or None when no endpoint answers.
 
     Order comes from settings. A refused connection moves to the next endpoint
     immediately (retrying cannot fix a closed port); a timeout or a 5xx gets one
-    short exponential-backoff retry first.
+    short exponential-backoff retry first. A withdrawable request stops before
+    the next attempt, so a cancelled question never waits out the whole list.
     """
     timeout = settings.llm_timeout if timeout is None else timeout
+    if timeout <= 0:
+        return None
     for target in healthy_endpoints():
+        if _cancelled(cancel):
+            return None
         for attempt in range(len(_RETRY_DELAYS) + 1):
+            if _cancelled(cancel):
+                return None
             try:
                 if target["kind"] == "openai":
                     text = _complete_openai(target["base_url"], prompt, timeout)
