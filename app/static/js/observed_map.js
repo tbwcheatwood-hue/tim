@@ -307,7 +307,15 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
 
     const table = el("table", "om-table");
     table.setAttribute("aria-label", `Observed ${map.signal || "rpm"} coverage, rpm across, load down`);
-    const caption = el("caption", "om-caption", `${map.signal || "Signal"} coverage by engine speed and load`);
+    // Name the signal the user picked, and do not repeat "engine speed" when
+    // engine speed is already the axis it is measured against.
+    const caption = el(
+      "caption",
+      "om-caption",
+      String(map.signal || "") === "rpm"
+        ? "RPM and load coverage"
+        : `${map.signal_label || map.signal || "Signal"} across RPM and load`,
+    );
     table.append(caption);
 
     const thead = el("thead");

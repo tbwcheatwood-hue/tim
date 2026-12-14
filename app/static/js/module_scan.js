@@ -170,8 +170,13 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
     const provider = scan.provider || {};
     const badge = providerBadge(provider.source);
     const row = el("div", "ms-provider-row");
-    row.append(el("span", "ms-provider-name", provider.label || provider.id || "Unknown provider"));
-    row.append(chip(badge.text, badge.tone, "Where these results came from"));
+    const label = provider.label || provider.id || "Unknown provider";
+    row.append(el("span", "ms-provider-name", label));
+    // Only add the source badge when it says something the name does not:
+    // "Generic OBD-II · Generic OBD-II" reads like two providers.
+    if (String(badge.text || "").trim().toLowerCase() !== String(label).trim().toLowerCase()) {
+      row.append(chip(badge.text, badge.tone, "Where these results came from"));
+    }
     const providerState = String(provider.state || "unknown");
     row.append(
       chip(
@@ -198,6 +203,9 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
       ["Timed out", summary.timeout, "warn"],
       ["Not queried", summary.not_queried, "muted"],
       ["Codes reported", summary.faults_reported, summary.faults_reported ? "warn" : "muted"],
+      // Modules that did not answer have no code result at all. Without this
+      // counter a scan that read nothing still showed "0 codes reported".
+      ["Codes not read", summary.faults_unknown, summary.faults_unknown ? "muted" : "muted"],
     ];
     items.forEach(([label, value, tone]) => {
       const box = el("div", `ms-count ms-${tone}`);

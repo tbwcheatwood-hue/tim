@@ -192,7 +192,9 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
       el(
         "p",
         "cap-meta",
-        `${durationLabel(detail.duration_s)} · ${detail.timeline.length} samples · ${detail.gaps.length} time gaps`
+        `${durationLabel(detail.duration_s)} · ${detail.timeline.length} samples · ${detail.gaps.length} time ${
+          detail.gaps.length === 1 ? "gap" : "gaps"
+        }`
       )
     );
 
@@ -233,13 +235,28 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
   }
 
   function chooseBaseline(captureId) {
-    const others = state.captures.filter((item) => item.id !== captureId).map((item) => item.id);
+    const others = state.captures.filter((item) => item.id !== captureId);
     if (!others.length) {
       step("Import a second capture of this vehicle to compare against.", "warn");
       return;
     }
-    state.baselineId = others[0];
-    runCompare(captureId, state.baselineId);
+    if (others.length === 1) {
+      runCompare(captureId, others[0].id);
+      return;
+    }
+    // More than one candidate: let the user pick instead of guessing.
+    const box = el("div", "cap-row");
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Compare with capture");
+    others.forEach((item) => {
+      const option = document.createElement("option");
+      option.value = String(item.id);
+      option.textContent = `${item.kind === "drive" ? "Drive" : "Scan"} · ${item.filename}`;
+      select.append(option);
+    });
+    box.append(select, button("Compare", "", () => runCompare(captureId, Number(select.value))));
+    nodes.exportBox.replaceChildren(box);
+    step("Choose the capture to compare against.", "info");
   }
 
   async function runCompare(captureId, baselineId) {
@@ -259,6 +276,15 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
     const compare = state.compare;
     if (!compare) return;
     nodes.exportBox.append(el("h3", "cap-card-title", "Health summary"));
+    // Name the two files: "baseline" and "this capture" alone do not say which
+    // recording is which once more than one is imported.
+    const name = (id) => {
+      const found = state.captures.find((item) => item.id === id);
+      return found ? found.filename : `capture ${id}`;
+    };
+    nodes.exportBox.append(
+      el("p", "cap-meta", `Baseline: ${name(compare.baseline)} · Compared: ${name(compare.capture)}`),
+    );
     const table = el("table", "cap-table");
     const head = el("tr");
     ["Signal", "Baseline", "This capture", "Change"].forEach((name) => {
