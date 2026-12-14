@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ import httpx
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -810,6 +811,7 @@ class SpecSheetIn(BaseModel):
     spec_value: str
     unit: str = ""
     manual_page: int | None = None
+    manual_id: int | None = None
     part_3d_id: str | None = None
 
 
@@ -872,6 +874,18 @@ def api_record_status(device_id: int):
 def api_recordings(device_id: int):
     _device_or_404(device_id)
     return {"recordings": db.list_recordings(device_id)}
+
+
+@app.delete("/api/devices/{device_id}/telemetry/recordings/{session_id}")
+def api_recording_delete(device_id: int, session_id: int):
+    _device_or_404(device_id)
+    row = db.get_session(session_id)
+    if row is None or int(row["device_id"]) != int(device_id):
+        raise HTTPException(status_code=404, detail="recording not found")
+    if str(row.get("source_mode") or "") == "capture":
+        raise HTTPException(status_code=400, detail="that session is a capture replay, not a recording")
+    db.delete_session(session_id)
+    return {"ok": True, "deleted": {"id": session_id, "device_id": device_id}}
 
 
 @app.get("/api/devices/{device_id}/telemetry/events")
@@ -1090,7 +1104,7 @@ def api_spec_sheet_add(device_id: int, body: SpecSheetIn):
         raise HTTPException(status_code=400, detail="spec_key and spec_value are required")
     return db.upsert_vehicle_spec(
         device_id, body.category or "other", body.spec_key.strip(), body.spec_value.strip(),
-        body.unit, body.manual_page, body.part_3d_id,
+        body.unit, body.manual_page, body.part_3d_id, body.manual_id,
     )
 
 
@@ -1684,7 +1698,10 @@ def api_map_draft(map_id: int):
             "No log is attached to this map, so nothing may change."
         )
     ai_note = _ai_region_note(analysis, row)
-    draft = fuel_map_service.build_draft(definition, analysis, ai_note)
+    draft = fuel_map_service.build_draft(
+        definition, analysis, ai_note,
+        sources=fuel_map_service.sources_for_map(map_id, analysis),
+    )
     revision = db.add_tune_revision(
         map_id, row["device_id"], draft["cells"], draft["decisions"], [],
         {**analysis, "blocked_reason": analysis["blocked_reason"]}, ai_note,
@@ -1772,9 +1789,13 @@ def api_modules_scan(device_id: int):
 
 
 @app.get("/api/devices/{device_id}/observed-map")
-def api_observed_map(device_id: int, signal: str = "rpm"):
+def api_observed_map(device_id: int, signal: str = "rpm", days: int | None = None,
+                     sources: str | None = None):
     _device_or_404(device_id)
-    return observed_map.build(device_id, signal)
+    wanted = None
+    if sources:
+        wanted = {part.strip().lower() for part in sources.split(",") if part.strip()}
+    return observed_map.build(device_id, signal, days=days, sources=wanted)
 
 
 @app.get("/api/devices/{device_id}/captures")
@@ -1788,6 +1809,8 @@ def api_captures(device_id: int):
                 "device_id": row["device_id"],
                 "kind": row["kind"],
                 "filename": row["filename"],
+                "label": row.get("label") or "",
+                "note": row.get("note") or "",
                 "samples": row["rows"],
                 "created_at": row["created_at"],
                 "provider": row["payload"]["provider"],
@@ -1800,15 +1823,97 @@ def api_captures(device_id: int):
 
 
 @app.post("/api/devices/{device_id}/captures")
-async def api_capture_upload(device_id: int, file: UploadFile = File(...)):
+async def api_capture_upload(
+    device_id: int,
+    file: UploadFile = File(...),
+    label: str = Form(""),
+    note: str = Form(""),
+    force: bool = Form(False),
+):
     _device_or_404(device_id)
     data = await _read_upload(file, 32 * 1024 * 1024, "capture")
+    name = file.filename or "capture.json"
+    # The profile VIN is the only thing that ties a file to a car. A clear
+    # mismatch is refused, so a CR-V drive can never join the HR-V map.
+    check = await run_in_threadpool(capture_import.vin_check, device_id, data)
+    if check["state"] == "mismatch":
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "reason": "vin-mismatch",
+                "retryable": False,
+                "detail": (
+                    f"This capture belongs to VIN {check['capture_vin']}, but this profile is "
+                    f"{check['profile_vin']}. T.I.M. refused it so its samples cannot join the "
+                    "wrong observed map."
+                ),
+                "vin": check,
+            },
+        )
+    if not force:
+        duplicate = await run_in_threadpool(db.find_capture_by_sha, device_id, hashlib.sha256(data).hexdigest())
+        if duplicate:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "reason": "duplicate",
+                    "retryable": False,
+                    "detail": f"This file is already imported as {duplicate['filename']}.",
+                    "capture": {"id": duplicate["id"], "filename": duplicate["filename"]},
+                },
+            )
+        if check["state"] == "no-profile-vin":
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "ok": False,
+                    "reason": "vin-no-profile",
+                    "retryable": True,
+                    "detail": (
+                        f"This capture carries VIN {check['capture_vin']}, and this vehicle profile "
+                        "has no VIN. Add the VIN on the vehicle card, or import again to accept it "
+                        "into this vehicle."
+                    ),
+                    "vin": check,
+                },
+            )
     try:
-        row = await run_in_threadpool(capture_import.store, device_id, file.filename or "capture.json", data)
+        row = await run_in_threadpool(
+            capture_import.store, device_id, name, data, label[:80], note[:400]
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "capture": {"id": row["id"], "kind": row["kind"], "filename": row["filename"],
+                                      "label": row.get("label") or "", "note": row.get("note") or "",
                                       "samples": row["rows"], "vehicle": row["payload"]["vehicle"]}}
+
+
+class CaptureMetaIn(BaseModel):
+    label: str | None = None
+    note: str | None = None
+
+
+@app.patch("/api/captures/{capture_id}")
+def api_capture_meta(capture_id: int, body: CaptureMetaIn):
+    row = db.update_capture(capture_id, body.label, body.note)
+    if row is None:
+        raise HTTPException(status_code=404, detail="capture not found")
+    return {"ok": True, "capture": {"id": row["id"], "label": row.get("label") or "",
+                                      "note": row.get("note") or ""}}
+
+
+@app.post("/api/devices/{device_id}/captures/{capture_id}/replay")
+async def api_capture_replay(device_id: int, capture_id: int, speed: float = 1.0):
+    _device_or_404(device_id)
+    try:
+        session_id = await run_in_threadpool(capture_import.replay_session_for, device_id, capture_id)
+        return {"ok": True, "session_id": session_id, **(await replay_session(device_id, session_id, speed))}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/devices/{device_id}/captures/compare")
@@ -1835,6 +1940,12 @@ def api_capture_delete(capture_id: int):
     row = db.delete_capture(capture_id)
     if row is None:
         raise HTTPException(status_code=404, detail="capture not found")
+    # A capture replay session is throwaway data: it goes with the capture.
+    for session in db.list_sessions(row["device_id"]):
+        if session.get("source_mode") != "capture":
+            continue
+        if int((session.get("summary") or {}).get("capture_id") or 0) == int(capture_id):
+            db.delete_session(int(session["id"]))
     return {"ok": True, "deleted": {"id": row["id"], "device_id": row["device_id"],
                                       "filename": row["filename"], "samples": row["rows"]}}
 
@@ -1845,6 +1956,109 @@ def api_capture_export(capture_id: int):
         return capture_import.export(capture_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _scan_summary(scan: dict) -> dict:
+    payload = scan["payload"]
+    summary = payload.get("summary") or {}
+    codes = set()
+    for module in payload.get("modules") or []:
+        for part in ("stored", "pending", "permanent"):
+            for code in (module.get("dtcs") or {}).get(part) or []:
+                if isinstance(code, dict) and code.get("code"):
+                    codes.add(str(code["code"]).upper())
+    return {
+        "id": scan["id"],
+        "created_at": scan["created_at"],
+        "provider_id": scan["provider_id"],
+        "answered": int(summary.get("answered") or 0),
+        "not_queried": int(summary.get("not_queried") or 0),
+        "codes_reported": int(summary.get("faults_reported") or 0),
+        "codes": sorted(codes),
+    }
+
+
+@app.get("/api/devices/{device_id}/modules/scans")
+def api_module_scans(device_id: int, limit: int = 20):
+    _device_or_404(device_id)
+    scans = [_scan_summary(row) for row in db.list_module_scans(device_id, limit)]
+    # Newest first: each scan is compared with the older scan below it, so the
+    # newest row shows what appeared since the previous scan.
+    for index, scan in enumerate(scans):
+        older = scans[index + 1] if index + 1 < len(scans) else None
+        scan["new_codes"] = sorted(set(scan["codes"]) - set(older["codes"])) if older else []
+        scan["gone_codes"] = sorted(set(older["codes"]) - set(scan["codes"])) if older else []
+    return {"scans": scans}
+
+
+@app.get("/api/storage")
+def api_storage():
+    return db.storage_report()
+
+
+@app.get("/api/fleet")
+def api_fleet():
+    cars = []
+    for device in db.list_devices():
+        recordings = db.list_recordings(device["id"])
+        captures = db.list_captures(device["id"])
+        latest = db.latest_module_scan(device["id"])
+        scan = _scan_summary(latest) if latest else None
+        last = recordings[0] if recordings else None
+        cars.append({
+            "device_id": device["id"],
+            "name": device.get("nickname") or device.get("name"),
+            "label": " ".join(str(part) for part in (device.get("year"), device.get("make"), device.get("model")) if part),
+            "recordings": len(recordings),
+            "captures": len(captures),
+            "last_recording": last.get("started_at") if last else None,
+            "last_scan": scan["created_at"] if scan else None,
+            "codes_reported": scan["codes_reported"] if scan else None,
+            "codes_not_read": scan["not_queried"] if scan else None,
+        })
+    return {"cars": cars}
+
+
+@app.get("/api/devices/{device_id}/export-bundle")
+def api_export_bundle(device_id: int):
+    device = _device_or_404(device_id)
+    captures = []
+    for row in db.list_captures(device_id):
+        payload = json.loads(json.dumps(row["payload"]))
+        payload.setdefault("vehicle", {})["vin"] = "VIN redacted"
+        payload["vehicle"]["vin_redacted"] = True
+        captures.append({
+            "filename": row["filename"],
+            "label": row.get("label") or "",
+            "note": row.get("note") or "",
+            "kind": row["kind"],
+            "created_at": row["created_at"],
+            "capture": payload,
+        })
+    profile = db.get_vehicle(device_id)
+    if profile:
+        profile = dict(profile)
+        # The bundle leaves the machine, so the VIN leaves redacted like a
+        # capture does; the stored profile keeps the full VIN.
+        profile["vin"] = capture_import.redact_vin(profile.get("vin")) or None
+        profile["vin_redacted"] = True
+    bundle = {
+        "format": "tim-vehicle-bundle/1",
+        "device": {key: device.get(key) for key in ("name", "nickname", "year", "make", "model", "engine_code")},
+        "vehicle": profile,
+        "specs": db.list_vehicle_specs(device_id),
+        "maintenance": db.list_maintenance_entries(device_id),
+        "maps": db.list_tune_maps(device_id),
+        "captures": captures,
+        "note": (
+            "Every VIN is redacted and no capture is re-imported automatically. "
+            "This file is a backup of this vehicle's data, not a tune."
+        ),
+    }
+    return JSONResponse(
+        content=bundle,
+        headers={"Content-Disposition": f'attachment; filename="tim-vehicle-{device_id}.json"'},
+    )
 
 
 @app.get("/sw.js")

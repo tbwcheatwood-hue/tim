@@ -1442,7 +1442,9 @@ def replay_status(device_id: int | None = None) -> dict:
             "position": 0.0,
             "speed": None,
             "paused": False,
-            "finished": True,
+            # Nothing has run yet on this device: "Replay finished" would
+            # claim a replay that never started.
+            "finished": False,
             "ticks": 0,
             "error": None,
         }

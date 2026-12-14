@@ -93,9 +93,12 @@ def vehicle(client, name: str) -> int:
 
 def import_capture(client, device_id: int, document: dict | None = None) -> dict:
     data = json.dumps(document or CAPTURE).encode()
+    # These tests are about the capture itself, not the VIN gate, and their
+    # profiles carry no VIN: force accepts the file into this vehicle.
     return client.post(
         f"/api/devices/{device_id}/captures",
         files={"file": ("drive.json", data, "application/json")},
+        data={"force": "true"},
     )
 
 

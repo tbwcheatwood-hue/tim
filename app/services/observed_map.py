@@ -6,6 +6,8 @@ calibration value; an empty cell stays empty.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from app import db
 
 RPM_BINS = [800, 1200, 1600, 2000, 2400, 2800, 3200, 3600, 4000, 4400, 4800, 5200, 5600, 6000, 6400, 6800]
@@ -40,11 +42,43 @@ def _bin(bins: list[float], value: float) -> int | None:
     return min(range(len(bins)), key=lambda index: abs(bins[index] - value))
 
 
-def _rows_from_native(device_id: int) -> tuple[list[dict], dict[str, str]]:
+def _stamp(value) -> datetime | None:
+    text = str(value or "").strip().replace("Z", "+00:00")
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _cutoff(days: int | None) -> datetime | None:
+    """A rolling window in days, or None for all time."""
+    try:
+        number = int(days) if days is not None else 0
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return datetime.now(timezone.utc) - timedelta(days=number)
+
+
+def _after(value, cutoff: datetime | None) -> bool:
+    if cutoff is None:
+        return True
+    stamp = _stamp(value)
+    # An undated row cannot be proven old, so it stays in the map.
+    return stamp is None or stamp >= cutoff
+
+
+def _rows_from_native(device_id: int, cutoff: datetime | None = None) -> tuple[list[dict], dict[str, str]]:
     """Pivots stored telemetry per session, keeping replay marked as replay."""
     samples: list[dict] = []
     units: dict[str, str] = {}
     for session in db.device_sample_sessions(device_id):
+        if not _after(session.get("started_at"), cutoff):
+            continue
         frames: dict[float, dict] = {}
         for row in db.session_samples(session["id"]):
             if row["value"] is None:
@@ -69,20 +103,28 @@ def _rows_from_native(device_id: int) -> tuple[list[dict], dict[str, str]]:
     return samples, units
 
 
-def _rows_from_imports(device_id: int) -> list[dict]:
+def _rows_from_imports(device_id: int, cutoff: datetime | None = None) -> list[dict]:
     frames = []
     for capture in db.list_captures(device_id):
         if capture["kind"] != "drive":
+            continue
+        # The drive time is the payload's created_at; the row's own timestamp is
+        # only when the file was imported. An old drive must leave a 7-day window.
+        if not _after(capture["payload"].get("created_at") or capture.get("created_at"), cutoff):
             continue
         for sample in capture["payload"].get("samples") or []:
             frames.append({**sample, "source": "import"})
     return frames
 
 
-def build(device_id: int, signal: str = "rpm") -> dict:
-    native, units = _rows_from_native(device_id)
-    imported = _rows_from_imports(device_id)
+def build(device_id: int, signal: str = "rpm", days: int | None = None,
+          sources: set[str] | None = None) -> dict:
+    cutoff = _cutoff(days)
+    native, units = _rows_from_native(device_id, cutoff)
+    imported = _rows_from_imports(device_id, cutoff)
     samples = native + imported
+    if sources:
+        samples = [sample for sample in samples if sample["source"] in sources]
 
     counts: dict[str, int] = {}
     for sample in samples:
@@ -158,5 +200,16 @@ def build(device_id: int, signal: str = "rpm") -> dict:
             "import": sum(1 for sample in samples if sample["source"] == "import"),
         },
         "window": {"from": min(times) if times else None, "to": max(times) if times else None},
+        "coverage": {
+            "cells": sum(1 for row in grid for cell in row if cell is not None),
+            "total": len(grid) * len(RPM_BINS),
+            "pct": round(
+                sum(1 for row in grid for cell in row if cell is not None)
+                / max(1, len(grid) * len(RPM_BINS))
+                * 100.0,
+                1,
+            ),
+        },
+        "filters": {"days": days, "sources": sorted(sources) if sources else ["live", "replay", "import"]},
         "note": NOTE,
     }

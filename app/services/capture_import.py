@@ -10,8 +10,10 @@ A VIN is stored for the owner's own reference and always redacted on export.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 from typing import Any
 
 from app import db
@@ -154,7 +156,47 @@ def parse(raw: bytes) -> dict:
     return clean
 
 
-def store(device_id: int, filename: str, raw: bytes) -> dict:
+def _normalise_vin(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def capture_vin(raw: bytes) -> str:
+    """The VIN a file claims, before any redaction is applied."""
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    vehicle = data.get("vehicle") if isinstance(data, dict) else None
+    if not isinstance(vehicle, dict):
+        return ""
+    return _normalise_vin(vehicle.get("vin"))
+
+
+def vin_check(device_id: int, raw: bytes) -> dict:
+    """Compare the capture VIN with the profile before the file is stored.
+
+    A clear mismatch is refused: a CR-V drive must never land in the HR-V map.
+    A profile with no VIN is not proof either, so the panel asks the owner.
+    """
+    profile = db.get_vehicle(device_id) or {}
+    profile_vin = _normalise_vin(profile.get("vin"))
+    found = capture_vin(raw)
+    if not found:
+        state = "no-capture-vin"
+    elif not profile_vin:
+        state = "no-profile-vin"
+    elif found == profile_vin:
+        state = "match"
+    else:
+        state = "mismatch"
+    return {
+        "state": state,
+        "profile_vin": redact_vin(profile_vin) or None,
+        "capture_vin": redact_vin(found) or None,
+    }
+
+
+def store(device_id: int, filename: str, raw: bytes, label: str = "", note: str = "") -> dict:
     capture = parse(raw)
     return db.add_capture(
         device_id,
@@ -162,7 +204,40 @@ def store(device_id: int, filename: str, raw: bytes) -> dict:
         filename[:120],
         capture,
         len(capture["samples"]),
+        source_sha=hashlib.sha256(raw).hexdigest(),
+        label=label,
+        note=note,
     )
+
+
+def replay_session_for(device_id: int, capture_id: int) -> int:
+    """Turn a capture into a throwaway session so replay can stream it.
+
+    The session is marked source_mode 'capture' and is never listed as a
+    recording; it exists only so the replay loop has samples to walk.
+    """
+    row = db.get_capture(capture_id)
+    if not row or int(row["device_id"]) != int(device_id):
+        raise KeyError("Capture not found for this vehicle")
+    for session in db.list_sessions(device_id):
+        if session.get("source_mode") != "capture":
+            continue
+        if int((session.get("summary") or {}).get("capture_id") or 0) == int(capture_id):
+            return int(session["id"])
+    summary = {"source": "capture", "capture_id": capture_id}
+    samples: list[tuple[float, str, float | None]] = []
+    for sample in row["payload"]["samples"]:
+        t = float(sample["t"])
+        samples.append((t, "rpm", float(sample["rpm"])))
+        samples.append((t, "load_pct", float(sample["load_pct"])))
+        for key, value in (sample.get("signals") or {}).items():
+            samples.append((t, str(key)[:48], float(value)))
+    if not samples:
+        raise ValueError("That capture holds no samples to replay")
+    session_id = db.create_session(device_id, "capture", summary, f"Replay of {row['filename']}")
+    db.add_telemetry_samples(session_id, samples)
+    db.end_session(session_id, summary)
+    return session_id
 
 
 def detail(capture_id: int) -> dict:

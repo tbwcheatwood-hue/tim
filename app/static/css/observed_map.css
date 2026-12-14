@@ -165,6 +165,58 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ------------------------------------------------------- window & sources ---- */
+
+.observed-map-workspace .om-window {
+  flex: 0 1 200px;
+  min-width: 180px;
+}
+
+.observed-map-workspace .om-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+}
+
+.observed-map-workspace .om-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 1px solid var(--om-line);
+  border-radius: 8px;
+  background: var(--om-panel-2);
+  color: var(--om-text);
+  cursor: pointer;
+}
+
+.observed-map-workspace .om-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--om-covered-2);
+}
+
+.observed-map-workspace .om-filter-note {
+  margin: 0;
+  color: var(--om-muted);
+  font-size: 0.82rem;
+}
+
+.observed-map-workspace .om-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.observed-map-workspace .om-coverage {
+  margin: 0;
+  color: #bff0d6;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
 /* -------------------------------------------------------------- legend ---- */
 
 .observed-map-workspace .om-legend {
@@ -333,9 +385,14 @@
     align-items: stretch;
   }
 
-  .observed-map-workspace .om-views {
+  .observed-map-workspace .om-views,
+  .observed-map-workspace .om-downloads {
     display: grid;
     grid-template-columns: 1fr 1fr;
+  }
+
+  .observed-map-workspace .om-window {
+    flex: 1 1 100%;
   }
 
   .observed-map-workspace .om-table td,

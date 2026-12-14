@@ -273,6 +273,11 @@
   font-size: 0.9rem;
 }
 
+.vehicle-workspace .veh-recording-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .vehicle-workspace .veh-replay-controls {
   padding: 8px;
   border: 1px solid var(--veh-info);

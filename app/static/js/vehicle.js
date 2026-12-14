@@ -537,8 +537,9 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
       head.append(el("span", "veh-recording-meta", `${seconds(recording.duration_s)} · ${Number(recording.sample_count || 0)} samples`));
       row.append(head);
       if (recording.notes) row.append(el("p", "veh-recording-notes", redactText(recording.notes)));
-      const actions = el("div", "veh-row");
+      const actions = el("div", "veh-row veh-recording-actions");
       actions.append(button("Replay", "veh-secondary", () => startReplay(recording.id)));
+      actions.append(button("Delete", "veh-danger", () => deleteRecording(recording)));
       row.append(actions);
       nodes.recordings.append(row);
     });
@@ -864,6 +865,45 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
       setMessage("Replay started. The live view is replaced until you stop it.", "info");
     } catch (error) {
       report(error, "That recording could not be replayed.");
+    }
+  }
+
+  async function deleteRecording(recording) {
+    if (!recording || state.busy) return;
+    const when = stamp(recording.started_at);
+    const count = Number(recording.sample_count || 0);
+    const ask = `Delete the recording from ${when}? ${count} samples are removed and cannot be restored.`;
+    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(ask)) return;
+    state.busy = true;
+    let stopped = false;
+    try {
+      const active = state.replay && state.replay.active && Number(state.replay.session_id) === Number(recording.id);
+      if (active) {
+        // A replay reads its samples from the row that is about to vanish.
+        state.replay = await request(`/api/devices/${state.deviceId}/telemetry/replay/control`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "stop" }),
+        });
+        renderReplay();
+        scheduleReplayPoll();
+        stopped = true;
+      }
+      await request(`/api/devices/${state.deviceId}/telemetry/recordings/${recording.id}`, { method: "DELETE" });
+      await loadRecordings();
+      await loadReplay();
+      setMessage(
+        stopped
+          ? `Deleted the recording from ${when}. Replay stopped first.`
+          : `Deleted the recording from ${when}.`,
+        "ok",
+      );
+    } catch (error) {
+      // Keep the server's own words: "recording not found" is useful news.
+      setMessage((error && error.message) || "That recording could not be deleted.", "fault");
+      if (typeof onError === "function") onError(error);
+    } finally {
+      state.busy = false;
     }
   }
 

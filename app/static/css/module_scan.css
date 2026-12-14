@@ -192,6 +192,58 @@
 .module-scan-workspace .ms-count.ms-ok .ms-count-value { color: var(--ms-ok); }
 .module-scan-workspace .ms-count.ms-warn .ms-count-value { color: var(--ms-warn); }
 
+.module-scan-workspace .ms-history {
+  border: 1px solid var(--ms-line);
+  border-radius: 10px;
+  background: var(--ms-panel);
+  padding: 6px 10px;
+}
+
+.module-scan-workspace .ms-history[hidden] { display: none; }
+
+.module-scan-workspace .ms-history-head {
+  cursor: pointer;
+  color: var(--ms-muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.module-scan-workspace .ms-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.module-scan-workspace .ms-history-row {
+  padding: 8px 0 0;
+  border-top: 1px solid var(--ms-line);
+}
+
+.module-scan-workspace .ms-history-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  font-size: 0.88rem;
+}
+
+.module-scan-workspace .ms-history-count {
+  color: var(--ms-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.module-scan-workspace .ms-history-diff {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+}
+
+.module-scan-workspace .ms-history-note {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
 .module-scan-workspace .ms-chip {
   display: inline-flex;
   align-items: center;

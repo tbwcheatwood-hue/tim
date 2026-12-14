@@ -29,6 +29,7 @@ def _import_capture(client, device_id, name="drive.json", created_at="2026-12-14
     response = client.post(
         f"/api/devices/{device_id}/captures",
         files={"file": (name, json.dumps(document).encode(), "application/json")},
+        data={"force": "true"},
     )
     assert response.status_code == 200, response.text
     return response.json()["capture"]["id"]

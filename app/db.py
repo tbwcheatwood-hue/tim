@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS vehicle_specs (
     spec_value TEXT NOT NULL,
     unit TEXT NOT NULL DEFAULT '',
     manual_page INTEGER,
+    manual_id INTEGER,
     part_3d_id TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(vehicle_id, category, spec_key)
@@ -227,6 +228,9 @@ CREATE TABLE IF NOT EXISTS captures (
     filename TEXT NOT NULL,
     rows INTEGER NOT NULL DEFAULT 0,
     payload_json TEXT NOT NULL,
+    source_sha TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tune_maps (
@@ -452,6 +456,19 @@ def _migrate(conn: sqlite3.Connection) -> None:
     ):
         if column not in vehicle_cols:
             conn.execute(f"ALTER TABLE vehicles ADD COLUMN {column} {ddl}")
+
+    capture_cols = _columns(conn, "captures")
+    for column, ddl in (
+        ("source_sha", "TEXT NOT NULL DEFAULT ''"),
+        ("label", "TEXT NOT NULL DEFAULT ''"),
+        ("note", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in capture_cols:
+            conn.execute(f"ALTER TABLE captures ADD COLUMN {column} {ddl}")
+
+    spec_cols = _columns(conn, "vehicle_specs")
+    if spec_cols and "manual_id" not in spec_cols:
+        conn.execute("ALTER TABLE vehicle_specs ADD COLUMN manual_id INTEGER")
 
     # Existing pages predate body_text/vehicle_id: copy the legacy text column
     # across and resolve the owning vehicle from its manual.
@@ -914,17 +931,19 @@ def upsert_vehicle_spec(
     unit: str = "",
     manual_page: int | None = None,
     part_3d_id: str | None = None,
+    manual_id: int | None = None,
 ) -> dict:
     _run(
         """INSERT INTO vehicle_specs
-           (vehicle_id, category, spec_key, spec_value, unit, manual_page, part_3d_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           (vehicle_id, category, spec_key, spec_value, unit, manual_page, part_3d_id, manual_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(vehicle_id, category, spec_key) DO UPDATE SET
              spec_value=excluded.spec_value,
              unit=excluded.unit,
              manual_page=COALESCE(excluded.manual_page, vehicle_specs.manual_page),
-             part_3d_id=COALESCE(excluded.part_3d_id, vehicle_specs.part_3d_id)""",
-        (vehicle_id, category, spec_key, spec_value, unit, manual_page, part_3d_id, now()),
+             part_3d_id=COALESCE(excluded.part_3d_id, vehicle_specs.part_3d_id),
+             manual_id=COALESCE(excluded.manual_id, vehicle_specs.manual_id)""",
+        (vehicle_id, category, spec_key, spec_value, unit, manual_page, part_3d_id, manual_id, now()),
     )
     rows = _rows(
         "SELECT * FROM vehicle_specs WHERE vehicle_id = ? AND category = ? AND spec_key = ?",
@@ -1129,6 +1148,17 @@ def end_session(session_id: int, summary: dict) -> None:
     )
 
 
+def delete_session(session_id: int) -> dict | None:
+    """Remove one recording and its samples. Gaps elsewhere are untouched."""
+    rows = _rows("SELECT * FROM telemetry_sessions WHERE id = ?", (session_id,))
+    if not rows:
+        return None
+    row = rows[0]
+    _run("DELETE FROM telemetry_samples WHERE session_id = ?", (session_id,))
+    _run("DELETE FROM telemetry_sessions WHERE id = ?", (session_id,))
+    return row
+
+
 def set_session_notes(session_id: int, notes: str) -> None:
     _run("UPDATE telemetry_sessions SET notes = ? WHERE id = ?", (notes, session_id))
 
@@ -1159,6 +1189,7 @@ def list_recordings(device_id: int) -> list[dict]:
            FROM telemetry_sessions
            LEFT JOIN telemetry_samples ON telemetry_samples.session_id = telemetry_sessions.id
            WHERE telemetry_sessions.device_id = ?
+             AND telemetry_sessions.source_mode <> 'capture'
            GROUP BY telemetry_sessions.id
            HAVING sample_count > 0
            ORDER BY telemetry_sessions.id DESC""",
@@ -1543,6 +1574,49 @@ def add_module_scan(device_id: int, provider_id: str, payload: dict) -> dict:
             "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]}
 
 
+def list_module_scans(device_id: int, limit: int = 20) -> list[dict]:
+    rows = _rows(
+        "SELECT * FROM module_scans WHERE device_id = ? ORDER BY id DESC LIMIT ?",
+        (device_id, max(1, min(int(limit), 100))),
+    )
+    return [{"id": row["id"], "device_id": row["device_id"], "provider_id": row["provider_id"],
+             "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]} for row in rows]
+
+
+def storage_report() -> dict:
+    """How much room each vehicle's data takes, so the owner can prune it."""
+    devices = _rows("SELECT id, name, nickname FROM devices ORDER BY COALESCE(nickname, name)")
+    captures = {row["device_id"]: row for row in _rows(
+        "SELECT device_id, COUNT(*) AS count, COALESCE(SUM(LENGTH(payload_json)), 0) AS bytes FROM captures GROUP BY device_id"
+    )}
+    sessions = {row["device_id"]: row for row in _rows(
+        "SELECT device_id, COUNT(*) AS count FROM telemetry_sessions GROUP BY device_id"
+    )}
+    samples = {row["device_id"]: row for row in _rows(
+        """SELECT telemetry_sessions.device_id AS device_id, COUNT(telemetry_samples.id) AS count
+           FROM telemetry_samples JOIN telemetry_sessions ON telemetry_sessions.id = telemetry_samples.session_id
+           GROUP BY telemetry_sessions.device_id"""
+    )}
+    rows = []
+    for device in devices:
+        capture = captures.get(device["id"], {})
+        session = sessions.get(device["id"], {})
+        sample = samples.get(device["id"], {})
+        rows.append({
+            "device_id": device["id"],
+            "name": device["nickname"] or device["name"],
+            "captures": int(capture.get("count") or 0),
+            "capture_bytes": int(capture.get("bytes") or 0),
+            "sessions": int(session.get("count") or 0),
+            "samples": int(sample.get("count") or 0),
+        })
+    try:
+        db_bytes = settings.db_path.stat().st_size
+    except OSError:
+        db_bytes = 0
+    return {"db_bytes": db_bytes, "devices": rows}
+
+
 def latest_module_scan(device_id: int) -> dict | None:
     rows = _rows("SELECT * FROM module_scans WHERE device_id = ? ORDER BY id DESC LIMIT 1", (device_id,))
     if not rows:
@@ -1552,10 +1626,12 @@ def latest_module_scan(device_id: int) -> dict | None:
             "payload": json.loads(row["payload_json"]), "created_at": row["created_at"]}
 
 
-def add_capture(device_id: int, kind: str, filename: str, payload: dict, rows: int) -> dict:
+def add_capture(device_id: int, kind: str, filename: str, payload: dict, rows: int,
+                source_sha: str = "", label: str = "", note: str = "") -> dict:
     capture_id = _run(
-        "INSERT INTO captures (device_id, kind, filename, rows, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (device_id, kind, filename, rows, json.dumps(payload), now()),
+        """INSERT INTO captures (device_id, kind, filename, rows, payload_json, source_sha, label, note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (device_id, kind, filename, rows, json.dumps(payload), source_sha, label, note, now()),
     )
     return get_capture(capture_id)
 
@@ -1573,6 +1649,29 @@ def list_captures(device_id: int) -> list[dict]:
     return [_capture_row(row) for row in _rows(
         "SELECT * FROM captures WHERE device_id = ? ORDER BY id DESC", (device_id,)
     )]
+
+
+def find_capture_by_sha(device_id: int, source_sha: str) -> dict | None:
+    if not source_sha:
+        return None
+    rows = _rows(
+        "SELECT * FROM captures WHERE device_id = ? AND source_sha = ? ORDER BY id LIMIT 1",
+        (device_id, source_sha),
+    )
+    return _capture_row(rows[0]) if rows else None
+
+
+def update_capture(capture_id: int, label: str | None = None, note: str | None = None) -> dict | None:
+    row = get_capture(capture_id)
+    if row is None:
+        return None
+    _run(
+        "UPDATE captures SET label = ?, note = ? WHERE id = ?",
+        (row["label"] if label is None else str(label)[:80].strip(),
+         row["note"] if note is None else str(note)[:400].strip(),
+         capture_id),
+    )
+    return get_capture(capture_id)
 
 
 def delete_capture(capture_id: int) -> dict | None:

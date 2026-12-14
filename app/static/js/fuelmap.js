@@ -707,6 +707,19 @@ export function createFuelMap({ root, deviceId, fetchJson, onError } = {}) {
     return table;
   }
 
+  /** Which imported logs informed this revision. A log is evidence, not a tune. */
+  function appendSources(revision) {
+    const sources = (revision.analysis && revision.analysis.sources) || [];
+    if (!Array.isArray(sources) || !sources.length) return;
+    const first = sources[0] || {};
+    const rows = Number(first.rows || 0).toLocaleString();
+    const when = first.created_at ? new Date(first.created_at).toLocaleDateString() : "";
+    const head = `Built from ${first.filename || "log"} (${rows} rows${when ? `, imported ${when}` : ""})`;
+    const line = sources.length > 1 ? `${head} and ${sources.length - 1} more.` : `${head}.`;
+    nodes.reviewList.append(el("p", "fm-hint", line));
+    nodes.reviewList.append(el("p", "fm-hint", "A log is a measurement, not a tune."));
+  }
+
   function paintReview() {
     if (!nodes.reviewList) return;
     const revision = state.revision;
@@ -738,6 +751,7 @@ export function createFuelMap({ root, deviceId, fetchJson, onError } = {}) {
     ]);
 
     nodes.reviewList.replaceChildren();
+    appendSources(revision);
     if (!changes.length) {
       nodes.reviewList.append(el("p", "fm-hint", "This draft has no changed cells to review."));
       return;

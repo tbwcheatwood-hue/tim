@@ -99,6 +99,8 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
     map: null,
     signal: "",
     view: "heat",
+    days: "",
+    sources: { live: true, replay: true, import: true },
     busy: false,
     message: "",
     tone: "info",
@@ -177,6 +179,29 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
     picker.append(nodes.select);
     controls.append(picker);
 
+    const windowPicker = el("label", "om-picker om-window");
+    windowPicker.htmlFor = "om-days";
+    windowPicker.append(el("span", "om-picker-label", "Time window"));
+    nodes.days = el("select", "om-select");
+    nodes.days.id = "om-days";
+    [
+      ["", "All time"],
+      ["7", "Last 7 days"],
+      ["30", "Last 30 days"],
+      ["90", "Last 90 days"],
+    ].forEach(([value, label]) => {
+      const option = el("option", null, label);
+      option.value = value;
+      nodes.days.append(option);
+    });
+    nodes.days.value = state.days;
+    on(nodes.days, "change", () => {
+      state.days = nodes.days.value;
+      refresh();
+    });
+    windowPicker.append(nodes.days);
+    controls.append(windowPicker);
+
     const views = el("div", "om-views");
     nodes.heat = button("Heatmap", "om-btn", () => setView("heat"));
     nodes.heat.setAttribute("aria-pressed", "true");
@@ -184,10 +209,50 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
     nodes.numbers.setAttribute("aria-pressed", "false");
     views.append(nodes.heat, nodes.numbers);
     controls.append(views);
+
+    const downloads = el("div", "om-downloads");
+    downloads.append(
+      button("Download CSV", "om-btn om-download", () => downloadCsv()),
+      button("Download PNG", "om-btn om-download", () => downloadPng()),
+    );
+    controls.append(downloads);
     shell.append(controls);
+
+    const filters = el("div", "om-filters");
+    filters.append(el("span", "om-picker-label", "Sources"));
+    nodes.sources = {};
+    [
+      ["live", "Live"],
+      ["replay", "Replay"],
+      ["import", "Imported"],
+    ].forEach(([key, label]) => {
+      const wrap = el("label", "om-check");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = state.sources[key] !== false;
+      box.dataset.source = key;
+      on(box, "change", () => {
+        state.sources[key] = box.checked;
+        refresh();
+      });
+      nodes.sources[key] = box;
+      wrap.append(box, el("span", null, label));
+      filters.append(wrap);
+    });
+    shell.append(filters);
+    shell.append(
+      el(
+        "p",
+        "om-filter-note",
+        "The window and sources only filter what this map shows. No stored data is changed or deleted.",
+      ),
+    );
 
     nodes.meta = el("p", "om-meta");
     shell.append(nodes.meta);
+
+    nodes.coverage = el("p", "om-coverage");
+    shell.append(nodes.coverage);
 
     nodes.legend = el("ul", "om-legend");
     [
@@ -234,6 +299,7 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
 
     if (!map) {
       if (nodes.meta) nodes.meta.textContent = "No recorded data yet for this vehicle.";
+      if (nodes.coverage) nodes.coverage.textContent = "";
       if (nodes.grid) nodes.grid.replaceChildren(el("p", "om-hint", "Record a session, replay one, or import a capture."));
       if (nodes.foot) nodes.foot.textContent = "";
       if (nodes.select) nodes.select.replaceChildren();
@@ -242,6 +308,7 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
 
     paintSignals(map);
     paintMeta(map);
+    paintCoverage(map);
     paintGrid(map);
 
     const unit = map.unit ? ` · ${map.unit}` : "";
@@ -286,6 +353,19 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
       `to ${stamp(map.window && map.window.to)}`,
     ].filter(Boolean);
     nodes.meta.textContent = parts.join(" · ");
+  }
+
+  function paintCoverage(map) {
+    if (!nodes.coverage) return;
+    const cov = map.coverage || {};
+    const cells = Number(cov.cells) || 0;
+    const total = Number(cov.total) || 0;
+    const pct = Number(cov.pct);
+    if (!total) {
+      nodes.coverage.textContent = "";
+      return;
+    }
+    nodes.coverage.textContent = `${cells} of ${total} cells have data (${Number.isFinite(pct) ? pct.toFixed(1) : "0.0"}%)`;
   }
 
   function paintGrid(map) {
@@ -373,18 +453,194 @@ export function createObservedMap({ root, deviceId, fetchJson, onError } = {}) {
     nodes.grid.replaceChildren(table);
   }
 
+  /* ----------------------------------------------------------- filters ---- */
+
+  function chosenSources() {
+    return ["live", "replay", "import"].filter((key) => state.sources[key]);
+  }
+
+  function windowSlug() {
+    return state.days ? `${state.days}d` : "all";
+  }
+
+  function fileBase() {
+    const signal = String(state.signal || (state.map && state.map.signal) || "rpm");
+    return `observed-map-${signal}-${windowSlug()}`;
+  }
+
+  function download(name, blob) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.rel = "noopener";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  function downloadCsv() {
+    const map = state.map;
+    if (!map) {
+      setMessage("There is no map to download yet.", "warn");
+      return;
+    }
+    const rpms = Array.isArray(map.rpm_bins) ? map.rpm_bins : [];
+    const loads = Array.isArray(map.load_bins) ? map.load_bins : [];
+    const cells = Array.isArray(map.cells) ? map.cells : [];
+    const lines = [["Load \\ RPM", ...rpms.map((rpm) => String(Math.round(Number(rpm))))].join(",")];
+    loads.forEach((load, rowIndex) => {
+      const row = [String(Math.round(Number(load)))];
+      rpms.forEach((rpm, columnIndex) => {
+        const cell = (cells[rowIndex] || [])[columnIndex] || null;
+        const mean = cell && cell.mean !== null && cell.mean !== undefined ? Number(cell.mean) : null;
+        row.push(mean === null || !Number.isFinite(mean) ? "" : mean.toFixed(2));
+      });
+      lines.push(row.join(","));
+    });
+    download(`${fileBase()}.csv`, new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
+    setMessage("CSV downloaded. Empty cells are blank, not zero.", "ok");
+  }
+
+  function drawCell(context, x, y, width, height, tone, text) {
+    const colours = { none: "#1a212a", thin: "#7a5a1c", covered: "#2f6f52" };
+    context.fillStyle = colours[tone] || colours.none;
+    context.fillRect(x, y, width, height);
+    context.strokeStyle = "#263140";
+    context.strokeRect(x, y, width, height);
+    if (!text) return;
+    context.fillStyle = "#e8eef5";
+    context.font = "12px sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText(text, x + width / 2, y + height / 2);
+  }
+
+  function downloadPng() {
+    const map = state.map;
+    if (!map) {
+      setMessage("There is no map to download yet.", "warn");
+      return;
+    }
+    const rpms = Array.isArray(map.rpm_bins) ? map.rpm_bins : [];
+    const loads = Array.isArray(map.load_bins) ? map.load_bins : [];
+    const cells = Array.isArray(map.cells) ? map.cells : [];
+    if (!rpms.length || !loads.length) {
+      setMessage("The bins for this vehicle are not known yet.", "warn");
+      return;
+    }
+    const cell = 64;
+    const left = 70;
+    const top = 70;
+    const canvas = document.createElement("canvas");
+    canvas.width = left + rpms.length * cell + 12;
+    canvas.height = top + loads.length * cell + 40;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setMessage("This browser cannot draw the map to an image.", "warn");
+      return;
+    }
+    context.fillStyle = "#0d1116";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#e8eef5";
+    context.font = "bold 16px sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "top";
+    const title =
+      String(map.signal || "") === "rpm"
+        ? "RPM and load coverage"
+        : `${map.signal_label || map.signal || "Signal"} across RPM and load`;
+    context.fillText(title, 10, 8);
+    context.font = "12px sans-serif";
+    context.fillStyle = "#9aa8b6";
+    const window = state.days ? `last ${state.days} days` : "all time";
+    context.fillText(`${map.samples || 0} samples · ${window} · ${chosenSources().join(", ") || "no source"}`, 10, 30);
+    const busiest = cells.reduce((best, row) => {
+      (row || []).forEach((entry) => {
+        const value = Number(entry && entry.n);
+        if (Number.isFinite(value) && value > best) best = value;
+      });
+      return best;
+    }, 0);
+    context.fillStyle = "#9aa8b6";
+    rpms.forEach((rpm, columnIndex) => {
+      context.fillText(String(Math.round(Number(rpm))), left + columnIndex * cell + 12, top - 22);
+    });
+    loads.forEach((load, rowIndex) => {
+      context.fillText(String(Math.round(Number(load))), 10, top + rowIndex * cell + cell / 2 - 6);
+      rpms.forEach((rpm, columnIndex) => {
+        const entry = (cells[rowIndex] || [])[columnIndex] || null;
+        const count = Number(entry && entry.n);
+        const level = coverageLevel(count, busiest);
+        drawCell(
+          context,
+          left + columnIndex * cell,
+          top + rowIndex * cell,
+          cell,
+          cell,
+          level.tone,
+          Number.isFinite(count) && count > 0 ? String(count) : "",
+        );
+      });
+    });
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setMessage("This browser could not build the image.", "warn");
+        return;
+      }
+      download(`${fileBase()}.png`, blob);
+      setMessage("PNG downloaded.", "ok");
+    }, "image/png");
+  }
+
   /* ----------------------------------------------------------- network ---- */
+
+  function query() {
+    const parts = [];
+    if (state.signal) parts.push(`signal=${encodeURIComponent(state.signal)}`);
+    if (state.days) parts.push(`days=${encodeURIComponent(state.days)}`);
+    const chosen = chosenSources();
+    if (chosen.length && chosen.length < 3) parts.push(`sources=${chosen.join(",")}`);
+    return parts.length ? `?${parts.join("&")}` : "";
+  }
+
+  function emptyMap() {
+    const bins = state.map || {};
+    const rpms = Array.isArray(bins.rpm_bins) ? bins.rpm_bins : [];
+    const loads = Array.isArray(bins.load_bins) ? bins.load_bins : [];
+    return {
+      device_id: state.deviceId,
+      signal: state.signal || "rpm",
+      signal_label: (bins.signal_label && state.signal === bins.signal && bins.signal_label) || "",
+      unit: bins.unit || "",
+      signals: Array.isArray(bins.signals) ? bins.signals : [],
+      rpm_bins: rpms,
+      load_bins: loads,
+      cells: loads.map(() => rpms.map(() => null)),
+      samples: 0,
+      sources: { live: 0, replay: 0, import: 0 },
+      window: { from: null, to: null },
+      coverage: { cells: 0, total: loads.length * rpms.length, pct: 0 },
+    };
+  }
 
   async function refresh() {
     if (destroyed) return;
     if (!state.deviceId) return;
     build();
     if (state.busy) return;
+    const chosen = chosenSources();
+    if (!chosen.length) {
+      state.map = emptyMap();
+      setMessage("No source is selected, so the map is empty.", "info");
+      paint();
+      return;
+    }
     state.busy = true;
     setMessage("Loading the recorded coverage…", "info");
     try {
-      const suffix = state.signal ? `?signal=${encodeURIComponent(state.signal)}` : "";
-      const payload = await fetchJson(`/api/devices/${state.deviceId}/observed-map${suffix}`);
+      const payload = await fetchJson(`/api/devices/${state.deviceId}/observed-map${query()}`);
       if (destroyed) return;
       state.map = payload || null;
       if (payload && payload.signal) state.signal = payload.signal;

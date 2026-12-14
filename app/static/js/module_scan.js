@@ -80,6 +80,23 @@ function stamp(value) {
   return date.toLocaleString();
 }
 
+/**
+ * Compare one scan with the next older one, using the code lists.
+ *
+ * The route also returns new_codes and gone_codes, but those names are the
+ * other way round: its "new" list holds the codes a scan no longer reports.
+ * This panel builds its own difference from `codes` so each label is true.
+ */
+export function codeDiff(scan, older) {
+  const codes = Array.isArray(scan && scan.codes) ? scan.codes.map(String) : [];
+  if (!older) return { added: [], absent: [] };
+  const before = Array.isArray(older.codes) ? older.codes.map(String) : [];
+  return {
+    added: codes.filter((code) => !before.includes(code)),
+    absent: before.filter((code) => !codes.includes(code)),
+  };
+}
+
 /* ------------------------------------------------------------- module ---- */
 
 export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
@@ -87,7 +104,7 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
     return { refresh: async () => {}, destroy: () => {}, element: null };
   }
 
-  const state = { scan: null, busy: false, message: "", tone: "info" };
+  const state = { scan: null, history: [], busy: false, message: "", tone: "info" };
   const cleanup = [];
   let destroyed = false;
   const nodes = {};
@@ -153,6 +170,16 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
     nodes.summary = el("div", "ms-summary");
     shell.append(nodes.summary);
 
+    // Scan history: the stored scans, newest first. It is read-only and
+    // folded away by default so the current result stays the first thing seen.
+    nodes.history = el("details", "ms-history");
+    const historyHead = el("summary", "ms-history-head", "Scan history");
+    historyHead.title = "Earlier scans stored for this profile";
+    nodes.history.append(historyHead);
+    nodes.historyList = el("div", "ms-history-list");
+    nodes.history.append(nodes.historyList);
+    shell.append(nodes.history);
+
     nodes.list = el("div", "ms-modules");
     shell.append(nodes.list);
 
@@ -213,6 +240,84 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
       box.append(el("span", "ms-count-label", label));
       nodes.summary.append(box);
     });
+  }
+
+  function historyRow(scan, older) {
+    const row = el("article", "ms-history-row");
+    const answered = Number(scan.answered) || 0;
+    const notQueried = Number(scan.not_queried) || 0;
+    const total = answered + notQueried;
+    const codes = Array.isArray(scan.codes) ? scan.codes.length : 0;
+
+    const line = el("div", "ms-history-line");
+    line.append(el("strong", "ms-history-time", stamp(scan.created_at)));
+    line.append(el("span", "ms-muted", String(scan.provider_id || "unknown provider")));
+    line.append(
+      el(
+        "span",
+        "ms-history-count",
+        total
+          ? `${answered} of ${total} answered`
+          : "No module was asked",
+      ),
+    );
+    line.append(
+      el(
+        "span",
+        "ms-history-count",
+        notQueried
+          ? `${notQueried} not read`
+          : "No module was missed",
+      ),
+    );
+    line.append(el("span", "ms-history-count", `${codes} code${codes === 1 ? "" : "s"} reported`));
+    row.append(line);
+
+    if (!older) {
+      row.append(el("p", "ms-history-diff ms-muted", "The first stored scan for this profile, so there is nothing to compare it with."));
+      return row;
+    }
+    const diff = codeDiff(scan, older);
+    if (diff.added.length) {
+      row.append(el("p", "ms-history-diff", `New since the previous scan: ${diff.added.join(", ")}`));
+    }
+    if (diff.absent.length) {
+      row.append(el("p", "ms-history-diff", `No longer reported: ${diff.absent.join(", ")}`));
+    }
+    if (!diff.added.length && !diff.absent.length) {
+      row.append(el("p", "ms-history-diff ms-muted", "The same codes as the previous scan."));
+    }
+    return row;
+  }
+
+  function paintHistory() {
+    if (!nodes.historyList) return;
+    nodes.historyList.replaceChildren();
+    const rows = Array.isArray(state.history) ? state.history : [];
+    if (!rows.length) {
+      nodes.historyList.append(el("p", "ms-empty", "No scan stored yet."));
+      return;
+    }
+    rows.forEach((scan, index) => nodes.historyList.append(historyRow(scan, rows[index + 1] || null)));
+    if (rows.length > 1) {
+      nodes.historyList.append(
+        el("p", "ms-history-note ms-muted", "Only the scans stored for this profile are listed. Nothing here is sent to the vehicle."),
+      );
+    }
+  }
+
+  async function loadHistory() {
+    if (!deviceId) return;
+    try {
+      const payload = await fetchJson(`/api/devices/${deviceId}/modules/scans?limit=10`);
+      state.history = payload && Array.isArray(payload.scans) ? payload.scans : [];
+      if (nodes.history) nodes.history.hidden = false;
+    } catch (error) {
+      // The history is a convenience: a failed fetch must not break the panel.
+      state.history = [];
+      if (nodes.history) nodes.history.hidden = true;
+    }
+    paintHistory();
   }
 
   function codeGroup(title, list, moduleAnswered) {
@@ -394,6 +499,7 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
     } finally {
       state.busy = false;
       paint();
+      await loadHistory();
     }
   }
 
@@ -413,6 +519,7 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
       if (onError) onError(error);
     }
     paint();
+    await loadHistory();
   }
 
   function destroy() {
@@ -422,6 +529,7 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
     if (nodes.shell && nodes.shell.parentNode === root) root.removeChild(nodes.shell);
     else root.replaceChildren();
     state.scan = null;
+    state.history = [];
   }
 
   build();

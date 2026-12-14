@@ -1,0 +1,107 @@
+/* Garage summary card: one line per car above the vehicle switcher.
+   Loaded from garage.js, which injects the <link> once. Keep it small: this
+   card answers "what is in the garage and how much room does it take". */
+
+.tim-fleet {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid #26313d;
+  border-radius: 12px;
+  background: #141b23;
+}
+
+.tim-fleet-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+}
+
+.tim-fleet-title {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tim-fleet-lede {
+  margin: 0;
+  color: #9aa6b2;
+  font-size: 0.88rem;
+}
+
+.tim-fleet-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.tim-fleet-car {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid #2c3947;
+  border-radius: 10px;
+  background: #10171f;
+  color: #d8e0e8;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tim-fleet-car:hover {
+  border-color: #3d6ea6;
+}
+
+.tim-fleet-car:focus-visible {
+  outline: 3px solid #ffb300;
+  outline-offset: 2px;
+}
+
+.tim-fleet-car[aria-current="true"] {
+  border-color: #3f7d5a;
+  background: #121d18;
+}
+
+.tim-fleet-name {
+  font-weight: 600;
+}
+
+.tim-fleet-label {
+  color: #9aa6b2;
+  font-size: 0.88rem;
+}
+
+.tim-fleet-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: #b8c2cc;
+  font-size: 0.88rem;
+}
+
+.tim-fleet-fact[data-tone="warn"] {
+  color: #ffb300;
+}
+
+.tim-fleet-fact[data-tone="muted"] {
+  color: #9aa6b2;
+}
+
+.tim-fleet-storage {
+  margin: 10px 0 0;
+  color: #b8c2cc;
+  font-size: 0.88rem;
+}
+
+.tim-fleet-note {
+  margin: 4px 0 0;
+  color: #9aa6b2;
+  font-size: 0.84rem;
+}

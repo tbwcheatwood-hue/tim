@@ -56,6 +56,192 @@ function note(text) {
   if (transcript) transcript.textContent = text;
 }
 
+// ------------------------------------------------------------- garage card ----
+
+// The summary sits above the switcher and answers two questions: what is in
+// the garage, and how much room does it take. It reads only; every action
+// still lives in the vehicle or captures panel.
+let fleetToken = 0;
+let fleetCard = null;
+
+function ensureFleetStyles() {
+  if (document.getElementById("tim-fleet-css")) return;
+  const link = document.createElement("link");
+  link.id = "tim-fleet-css";
+  link.rel = "stylesheet";
+  link.href = "/static/css/garage.css";
+  document.head.append(link);
+}
+
+/** Bytes as the owner reads them: one decimal, kB or MB. */
+function bytesLabel(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 kB";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} kB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+function dayLabel(value) {
+  const text = String(value || "").trim();
+  if (!text) return "never";
+  const parsed = new Date(text);
+  if (Number.isNaN(parsed.getTime())) return text.slice(0, 10);
+  return parsed.toLocaleDateString();
+}
+
+function plural(count, word) {
+  const number = Number(count);
+  return `${Number.isFinite(number) ? number : 0} ${word}${number === 1 ? "" : "s"}`;
+}
+
+function ensureFleetCard() {
+  if (fleetCard && fleetCard.isConnected) return fleetCard;
+  const root = byId("vehicle-root");
+  if (!root || !root.parentElement) return null;
+  const card = document.createElement("section");
+  card.id = "tim-fleet";
+  card.className = "tim-fleet";
+  card.setAttribute("aria-label", "Garage");
+
+  const head = document.createElement("header");
+  head.className = "tim-fleet-head";
+  const title = document.createElement("h2");
+  title.className = "tim-fleet-title";
+  title.textContent = "Garage";
+  const lede = document.createElement("p");
+  lede.className = "tim-fleet-lede";
+  lede.textContent = "Each profile keeps its own captures, recordings and codes. Pick a car to switch to it.";
+  head.append(title, lede);
+
+  const list = document.createElement("ul");
+  list.className = "tim-fleet-list";
+  list.id = "tim-fleet-list";
+  const storage = document.createElement("p");
+  storage.className = "tim-fleet-storage";
+  storage.id = "tim-fleet-storage";
+  storage.textContent = "Reading storage…";
+  const noteLine = document.createElement("p");
+  noteLine.className = "tim-fleet-note";
+  noteLine.textContent =
+    "Deleting a capture or a recording is what frees this space. T.I.M. never prunes your data on its own.";
+
+  card.append(head, list, storage, noteLine);
+  root.parentElement.insertBefore(card, root);
+  fleetCard = card;
+  return card;
+}
+
+function carFacts(car) {
+  const facts = [];
+  facts.push([`last drive ${dayLabel(car.last_recording)}`, car.last_recording ? "muted" : "muted"]);
+  facts.push([plural(car.captures, "capture"), "muted"]);
+  if (!car.last_scan) {
+    facts.push(["no scan yet", "muted"]);
+  } else if (Number(car.codes_reported) > 0) {
+    facts.push([`${plural(car.codes_reported, "code")} reported`, "warn"]);
+  } else if (Number(car.codes_not_read) > 0) {
+    // A scan that read nothing must never read as a clean engine.
+    facts.push([`codes not read (${plural(car.codes_not_read, "module")})`, "warn"]);
+  } else {
+    facts.push(["no codes reported", "muted"]);
+  }
+  return facts;
+}
+
+function paintFleet(card, fleet, storage) {
+  const list = card.querySelector("#tim-fleet-list");
+  if (!list) return;
+  list.replaceChildren();
+  const cars = (fleet && fleet.cars) || [];
+  if (!cars.length) {
+    const empty = document.createElement("li");
+    empty.className = "tim-fleet-label";
+    empty.textContent = "No vehicle profiles yet.";
+    list.append(empty);
+    return;
+  }
+  cars.forEach((car) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "tim-fleet-car";
+    button.dataset.deviceId = String(car.device_id);
+    if (String(car.device_id) === String(deviceId)) button.setAttribute("aria-current", "true");
+    button.title = "Switch to this vehicle";
+
+    const identity = document.createElement("span");
+    const name = document.createElement("span");
+    name.className = "tim-fleet-name";
+    name.textContent = car.name || `Vehicle ${car.device_id}`;
+    identity.append(name);
+    if (car.label) {
+      const model = document.createElement("span");
+      model.className = "tim-fleet-label";
+      model.textContent = ` ${car.label}`;
+      identity.append(model);
+    }
+
+    const facts = document.createElement("span");
+    facts.className = "tim-fleet-facts";
+    carFacts(car).forEach(([text, tone]) => {
+      const fact = document.createElement("span");
+      fact.className = "tim-fleet-fact";
+      fact.dataset.tone = tone;
+      fact.textContent = text;
+      facts.append(fact);
+    });
+
+    button.append(identity, facts);
+    button.addEventListener("click", () => switchToDevice(car.device_id));
+    item.append(button);
+    list.append(item);
+  });
+
+  const line = card.querySelector("#tim-fleet-storage");
+  if (!line) return;
+  const sizes = new Map(((storage && storage.devices) || []).map((row) => [Number(row.device_id), row]));
+  const parts = [`All data: ${bytesLabel(storage && storage.db_bytes)}`];
+  cars.forEach((car) => {
+    const row = sizes.get(Number(car.device_id)) || {};
+    parts.push(
+      `${car.name || `Vehicle ${car.device_id}`}: ${plural(row.captures || 0, "capture")} ` +
+        `(${bytesLabel(row.capture_bytes)}), ${plural(row.samples || 0, "sample")}`,
+    );
+  });
+  line.textContent = parts.join(" · ");
+}
+
+async function refreshFleet() {
+  const card = ensureFleetCard();
+  if (!card) return;
+  const token = ++fleetToken;
+  try {
+    const [fleet, storage] = await Promise.all([fetchJson("/api/fleet"), fetchJson("/api/storage")]);
+    if (token !== fleetToken) return;
+    paintFleet(card, fleet, storage);
+  } catch (error) {
+    const line = card.querySelector("#tim-fleet-storage");
+    if (line) line.textContent = `Garage summary unavailable: ${error.message || String(error)}`;
+  }
+}
+
+/** The one switch path: end the old recording, then move the page. */
+async function switchToDevice(id) {
+  if (!id || String(id) === String(deviceId)) return;
+  // End the old vehicle's recording before the page moves, so a log cannot
+  // attach to the profile the user is leaving.
+  try {
+    // Stop unconditionally: the recorder is safe to stop when idle, and a
+    // recording started by another path must not outlive the switch.
+    await fetch(`/api/devices/${deviceId}/telemetry/record/stop`, { method: "POST", keepalive: true });
+    await fetch(`/api/devices/${deviceId}/provider/switch`, { method: "POST", keepalive: true });
+  } catch (error) {
+    // The page still moves; the server releases the adapter on its own stop.
+  }
+  location.href = `/devices/${id}`;
+}
+
 // --------------------------------------------------------------- workspaces ----
 
 let current = readHash();
@@ -80,6 +266,7 @@ function showWorkspace(name, { focus = false } = {}) {
   if (name === "vehicle") {
     vehicle.refresh();
     captures.refresh();
+    refreshFleet();
   }
   window.dispatchEvent(new Event("resize"));
 }
@@ -282,20 +469,7 @@ const vehicle = createVehicle({
   deviceId,
   fetchJson,
   onError: (error) => note(error.message || String(error)),
-  onSwitchDevice: async (id) => {
-    if (!id || String(id) === String(deviceId)) return;
-    // End the old vehicle's recording before the page moves, so a log cannot
-    // attach to the profile the user is leaving.
-    try {
-      // Stop unconditionally: the recorder is safe to stop when idle, and a
-      // recording started by another path must not outlive the switch.
-      await fetch(`/api/devices/${deviceId}/telemetry/record/stop`, { method: "POST", keepalive: true });
-      await fetch(`/api/devices/${deviceId}/provider/switch`, { method: "POST", keepalive: true });
-    } catch (error) {
-      // The page still moves; the server releases the adapter on its own stop.
-    }
-    location.href = `/devices/${id}`;
-  },
+  onSwitchDevice: (id) => switchToDevice(id),
 });
 
 const fuelmap = createFuelMap({
@@ -421,11 +595,21 @@ function startPolling() {
 }
 
 function boot() {
+  ensureFleetStyles();
   bindShell();
   showWorkspace(current);
   startPolling();
   diagnose.refresh();
   vehicle.refresh();
+  refreshFleet();
+  // Codes and sizes change from other panels; refresh when the owner looks
+  // again, and once a minute while the page stays open.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshFleet();
+  });
+  setInterval(() => {
+    if (!document.hidden) refreshFleet();
+  }, 60000);
   // The shop tools live in tabs; open the ledger so the workspace is never a
   // blank panel on first visit.
   window.addEventListener("load", () => {

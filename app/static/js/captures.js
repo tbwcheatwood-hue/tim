@@ -106,6 +106,17 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
     nodes.exportBox = el("div", "cap-export");
     shell.append(nodes.exportBox);
 
+    const backupRow = el("div", "cap-row");
+    backupRow.append(
+      button("Download vehicle backup", "", downloadBundle),
+      el(
+        "span",
+        "cap-hint",
+        "Profile, specs, maintenance, maps and every capture with its VIN redacted, in one file."
+      )
+    );
+    shell.append(backupRow);
+
     shell.append(
       el(
         "p",
@@ -125,7 +136,8 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
     }
     state.captures.forEach((item) => {
       const card = el("article", "cap-card");
-      const title = el("h3", "cap-card-title", `${item.kind === "drive" ? "Drive" : "Scan"} · ${item.filename}`);
+      const name = item.label ? item.label : item.filename;
+      const title = el("h3", "cap-card-title", `${item.kind === "drive" ? "Drive" : "Scan"} · ${name}`);
       card.append(title);
       const bits = [
         `${item.samples} samples`,
@@ -133,11 +145,17 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
         `provider ${item.provider && item.provider.id ? item.provider.id : "unknown"}`,
         item.vehicle && item.vehicle.vin ? `VIN ${item.vehicle.vin}` : "no VIN stored",
       ];
+      if (item.label) bits.unshift(item.filename);
       card.append(el("p", "cap-meta", bits.join(" · ")));
+      if (item.note) card.append(el("p", "cap-note-line", item.note));
       const actions = el("div", "cap-row");
       actions.append(button("Open", "cap-open", () => open(item.id)));
+      if (item.kind === "drive") {
+        actions.append(button("Replay in bay", "", () => replayCapture(item)));
+      }
       actions.append(button("Export copy", "", () => exportCapture(item.id)));
       actions.append(button("Compare with…", "", () => chooseBaseline(item.id)));
+      actions.append(button("Edit label", "", () => editLabel(item)));
       actions.append(button("Delete", "cap-danger", () => deleteCapture(item)));
       card.append(actions);
       nodes.list.append(card);
@@ -156,6 +174,19 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
     }
   }
 
+  async function postCapture(form) {
+    // The route answers 409 with a JSON body that says why, so read the body
+    // here instead of letting fetchJson turn it into a bare message.
+    const response = await fetch(`/api/devices/${state.deviceId}/captures`, { method: "POST", body: form });
+    let payload = null;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      payload = null;
+    }
+    return { response, payload };
+  }
+
   async function doImport() {
     if (!nodes.file || !nodes.file.files || !nodes.file.files[0]) {
       step("Choose a capture file first.", "warn");
@@ -163,13 +194,76 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
     }
     const form = new FormData();
     form.append("file", nodes.file.files[0]);
-    nodes.file.value = "";
     try {
-      const payload = await fetchJson(`/api/devices/${state.deviceId}/captures`, { method: "POST", body: form });
-      step(`Imported ${payload.capture.filename}.`, "ok");
+      let { response, payload } = await postCapture(form);
+      if (response.status === 409 && payload && payload.reason === "vin-no-profile") {
+        // A VIN in the file and no VIN on the profile is not proof of a match,
+        // so the owner has to say yes once.
+        const ask = `${payload.detail}\n\nImport it into this vehicle anyway?`;
+        const accepted =
+          typeof window === "undefined" || typeof window.confirm !== "function" || window.confirm(ask);
+        if (!accepted) {
+          step("Import cancelled. The capture was not stored.", "warn");
+          return;
+        }
+        form.append("force", "true");
+        ({ response, payload } = await postCapture(form));
+      }
+      if (!response.ok) {
+        const detail = (payload && payload.detail) || `server answered ${response.status}`;
+        step(`Import refused: ${detail}`, "warn");
+        return;
+      }
+      nodes.file.value = "";
+      const name = payload && payload.capture ? payload.capture.filename : "the capture";
+      step(`Imported ${name}.`, "ok");
       await refresh();
     } catch (error) {
-      step(`Import refused: ${error.message}`, "warn");
+      step(`Import refused: ${error.message || String(error)}`, "warn");
+    }
+  }
+
+  async function editLabel(item) {
+    if (typeof window === "undefined" || typeof window.prompt !== "function") return;
+    const label = window.prompt("Label for this capture (empty removes it)", item.label || "");
+    if (label === null) return;
+    const note = window.prompt("Note (empty removes it)", item.note || "");
+    if (note === null) return;
+    try {
+      await fetchJson(`/api/captures/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, note }),
+      });
+      step(label ? `Label saved: ${label}.` : "Label removed.", "ok");
+      await refresh();
+    } catch (error) {
+      step(`Label not saved: ${error.message || String(error)}`, "warn");
+    }
+  }
+
+  async function downloadBundle() {
+    try {
+      const response = await fetch(`/api/devices/${state.deviceId}/export-bundle`);
+      if (!response.ok) throw new Error(`server answered ${response.status}`);
+      const blob = await response.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `tim-vehicle-${state.deviceId}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      step("Vehicle backup downloaded. Every VIN in it is redacted.", "ok");
+    } catch (error) {
+      step(`Backup not downloaded: ${error.message || String(error)}`, "warn");
+    }
+  }
+
+  async function replayCapture(item) {
+    try {
+      await fetchJson(`/api/devices/${state.deviceId}/captures/${item.id}/replay`, { method: "POST" });
+      step(`Replaying ${item.label || item.filename} in the bay. The bay view shows the imported samples.`, "ok");
+    } catch (error) {
+      step(`Replay refused: ${error.message || String(error)}`, "warn");
     }
   }
 

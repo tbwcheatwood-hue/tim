@@ -17,8 +17,11 @@ import hashlib
 import io
 import json
 import math
+import re
 import statistics
 from typing import Any
+
+from app import db
 
 MAP_FORMAT = "tim-fuel-map/1"
 LOG_FORMAT = "tim-fuel-log/1"
@@ -374,7 +377,59 @@ def _cell_block(stats: dict, samples: int, min_samples: int) -> str | None:
 
 # --------------------------------------------------------------- revisions ----
 
-def build_draft(definition: dict, analysis: dict, ai_note: str | None = None) -> dict:
+def _window_span(window: Any) -> tuple[int, int] | None:
+    """Turns the evidence window ("rows 4-9", "row 2") into a row range."""
+    match = re.fullmatch(r"rows?\s+(\d+)(?:\s*-\s*(\d+))?", str(window or "").strip().lower())
+    if not match:
+        return None
+    first = int(match.group(1))
+    last = int(match.group(2) or first)
+    return (first - 1, last)
+
+
+def sources_for_map(map_id: int, analysis: dict) -> list[dict]:
+    """The logs whose rows produced a measured or decided cell.
+
+    ``db.tune_samples`` concatenates every log of the map in id order, and each
+    cell records the row window it used. A log that covers no measured cell is
+    not evidence, so it is not listed.
+    """
+    logs = db.list_tune_logs(map_id)
+    if not logs:
+        return []
+    spans: list[tuple[dict, int, int]] = []
+    start = 0
+    for log in logs:
+        count = max(0, int(log.get("rows") or 0))
+        spans.append((log, start, start + count))
+        start += count
+    used: set[int] = set()
+    for cell in analysis.get("cells") or []:
+        if int(cell.get("samples") or 0) <= 0:
+            continue  # no measurement in this cell: no log can be blamed for it
+        span = _window_span((cell.get("evidence") or {}).get("window"))
+        if span is None:
+            continue
+        first, last = span
+        for log, low, high in spans:
+            if low < last and first < high:
+                used.add(int(log["id"]))
+    return [
+        {
+            "log_id": int(log["id"]),
+            "filename": log.get("filename") or f"log {log['id']}",
+            "rows": int(log.get("rows") or 0),
+            "created_at": log.get("created_at"),
+        }
+        for log, _low, _high in spans
+        if int(log["id"]) in used
+    ]
+
+
+def build_draft(definition: dict, analysis: dict, ai_note: str | None = None,
+                sources: list[dict] | None = None) -> dict:
+    if sources is not None:
+        analysis = {**analysis, "sources": sources}
     cells = [list(row) for row in definition["cells"]]
     decisions: dict[str, dict] = {}
     for cell in analysis["cells"]:
