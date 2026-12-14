@@ -160,3 +160,59 @@ def test_fts_search_extracts_spec_sheet_and_pins(client):
     viewer = client.get(f"/viewer/{device_id}", params={"manual": manual_id, "page": 1, "q": "torque"})
     assert viewer.status_code == 200
     assert "torque" in viewer.text
+
+
+def test_hostile_search_text_never_raises(client):
+    """FTS5 ``MATCH`` syntax in user text must never reach SQLite raw."""
+    device_id = _device(client)
+    upload = client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("svc.pdf", _manual_pdf(), "application/pdf")},
+    )
+    assert upload.status_code == 200
+    hostile = [
+        "-", ":", '"', "*", "(", ")", "^", "NEAR", "OR", "AND", "NOT",
+        "torque -", 'head "bolts', "NEAR(torque)", "cyl*", "***", "head):*",
+        "x" * 300, "   ", '"unterminated', "a OR b NEAR/2 c", "\\", "%", "_",
+    ]
+    for query in hostile:
+        found = client.get(f"/api/devices/{device_id}/search", params={"q": query})
+        assert found.status_code == 200, (query, found.status_code, found.text[:300])
+        assert isinstance(found.json()["results"], list)
+        asked = client.post(f"/api/devices/{device_id}/query", json={"question": query})
+        assert asked.status_code == 200, query
+        assert isinstance(asked.json()["results"], list)
+        pinned = client.get(f"/api/devices/{device_id}/pins/search", params={"q": query})
+        assert pinned.status_code == 200, query
+
+    # A trailing wildcard is a prefix search, not FTS5 syntax.
+    assert client.get(f"/api/devices/{device_id}/search", params={"q": "cylinder"}).json()["results"]
+    assert client.get(f"/api/devices/{device_id}/search", params={"q": "cyl*"}).json()["results"]
+
+
+def test_manual_upload_sanitizes_the_stored_name(client):
+    from app.config import settings
+
+    device_id = _device(client)
+    folder = settings.upload_dir / str(device_id)
+    traversal = client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("../../escape.pdf", _pdf("Brake rotor torque: 120 Nm."), "application/pdf")},
+    )
+    assert traversal.status_code == 200
+    assert traversal.json()["filename"] == "escape.pdf"
+    assert {path.parent for path in folder.iterdir()} == {folder}
+    assert not (settings.upload_dir.parent / "escape.pdf").exists()
+    manual_id = traversal.json()["id"]
+    assert client.get(f"/api/manuals/{manual_id}/file").status_code == 200
+
+    assert client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("manual.svg", b"<svg/>", "image/svg+xml")},
+    ).status_code == 400
+    assert client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("manual.pdf", b"<html>not a pdf</html>", "application/pdf")},
+    ).status_code == 400
+    # A refused ingest leaves no manual row behind.
+    assert len(client.get(f"/api/devices/{device_id}/manuals").json()) == 1

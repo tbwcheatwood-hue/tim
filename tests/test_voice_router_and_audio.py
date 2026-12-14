@@ -213,3 +213,39 @@ def test_vad_calibrates_to_a_noisy_floor():
     loud = vad.state(vad.floor_dbfs + 12.0)
     assert loud["speech"] is True
     assert vad.state(vad.floor_dbfs - 6.0)["hangover_active"] is True
+
+
+def test_headless_audio_degrades_without_devices(monkeypatch):
+    from app.services.extensions import voice
+
+    # No host player installed: play() reports it, never raises and never speaks.
+    monkeypatch.setattr(tts.shutil, "which", lambda name: None)
+    played = tts.play(text="checking the charging system")
+    assert played["playing"] is False
+    assert played["player"] is None
+    assert played["detail"]
+    assert tts.play()["playing"] is False
+    assert tts.is_speaking() is False
+    assert tts.stop_immediately()["stopped"] in {True, False}
+    assert tts._barge_in_listener(1, {"type": "vad_speech_start"}) is None
+    assert tts._barge_in_listener(1, None) is None
+
+    # No microphone stack (CI, headless server): the listener reports degraded.
+    monkeypatch.setattr(voice, "importable", lambda name: False)
+    status = voice.start_host_listener(1)
+    assert status["mode"] in {"ptt", "wake"}
+    assert status["degraded"] is True
+    assert status["running"] is False
+    assert status["detail"]
+    assert voice.stop_host_listener()["running"] is False
+
+
+def test_router_accepts_empty_and_odd_transcripts():
+    for text in ["", "   ", "?!...", "x" * 300, "NEXT STEP", "next   step!!", None, 42]:
+        decision = route(text)
+        assert decision["intent_type"]
+        assert isinstance(decision["action"], dict)
+        assert decision["action"].get("type")
+    assert route(None)["intent_type"] == "unknown"
+    assert route("NEXT STEP")["action"] == {"type": "tree", "command": "next"}
+    assert route("Explode The Engine To 60%!")["action"]["explode"] == 0.6

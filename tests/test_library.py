@@ -1,5 +1,8 @@
 """Device library, branding, ledger, intervals, trees, and the seeded showcase."""
 
+import time
+
+from app.config import settings
 from scripts.seed_demo import seed_demo
 
 
@@ -181,3 +184,86 @@ def test_llm_health_degrades_without_a_model(client):
     assert listed.json()["endpoints"]
     asked = client.post("/api/devices/1/ask-tools", json={"question": "what is the torque?"})
     assert asked.status_code in {200, 404}
+
+
+# ---------------------------------------------- upload and input hardening ----
+
+
+def test_upload_paths_are_contained_and_typed(client, monkeypatch):
+    device_id = _device(client, "Uploads")
+    models = settings.model_dir / str(device_id)
+
+    # A path inside the upload name is stripped: the file lands in the device folder.
+    model = client.post(
+        f"/api/devices/{device_id}/models3d",
+        files={"file": ("../../../escape.glb", b"glTF", "model/gltf-binary")},
+    )
+    assert model.status_code == 200
+    assert model.json()["filename"] == "escape.glb"
+    assert client.get(model.json()["url"]).status_code == 200
+    assert {path.parent for path in models.iterdir()} == {models}
+    assert not (settings.root / "escape.glb").exists()
+
+    wrong_type = client.post(
+        f"/api/devices/{device_id}/models3d",
+        files={"file": ("assembly.obj", b"v 0 0 0", "text/plain")},
+    )
+    assert wrong_type.status_code == 400
+    assert client.get(f"/api/devices/{device_id}/models3d/missing.glb").status_code == 404
+    assert client.get(f"/api/devices/{device_id}/models3d/..%2F..%2Ftim.db").status_code == 404
+
+    entry = client.post(
+        f"/api/devices/{device_id}/maintenance/entries", json={"work_performed": "pad slap"}
+    ).json()["entry"]
+    photo_url = f"/api/devices/{device_id}/maintenance/{entry['id']}/photo"
+    svg = client.post(photo_url, files={"file": ("trace.svg", b"<svg onload=alert(1)>" * 4, "image/svg+xml")})
+    assert svg.status_code == 400
+    html = client.post(photo_url, files={"file": ("trace.html", b"<script>alert(1)</script>", "text/html")})
+    assert html.status_code == 400
+    assert client.get(f"/api/devices/{device_id}/photos/trace.svg").status_code == 404
+    assert client.get(f"/api/devices/{device_id}/photos/..%2F..%2Ftim.db").status_code == 404
+
+    photo = client.post(photo_url, files={"file": ("pad.jpg", b"\xff\xd8\xff\xe0img", "image/jpeg")})
+    assert photo.status_code == 200
+    photos = settings.data_dir / "photos" / str(device_id)
+    assert {path.parent for path in photos.iterdir()} == {photos}
+    name = photo.json()["photo_path"].split("/")[-1]
+    assert client.get(f"/api/devices/{device_id}/photos/{name}").status_code == 200
+
+    # Size ceilings answer 413, not a 500 from a half-written file.
+    monkeypatch.setattr(settings, "max_photo_bytes", 64, raising=False)
+    oversize = client.post(photo_url, files={"file": ("big.jpg", b"\xff\xd8" + b"0" * 4096, "image/jpeg")})
+    assert oversize.status_code == 413
+    monkeypatch.setattr(settings, "max_pdf_bytes", 64, raising=False)
+    big_pdf = client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("big.pdf", b"%PDF-1.4" + b"0" * 4096, "application/pdf")},
+    )
+    assert big_pdf.status_code == 413
+
+
+def test_offline_llm_and_bad_input_answer_without_hanging(client):
+    device_id = _device(client, "Validation")
+    started = time.perf_counter()
+    asked = client.post(f"/api/devices/{device_id}/ask-tools", json={"question": "what is the oil capacity?"})
+    elapsed = time.perf_counter() - started
+    assert asked.status_code == 200
+    assert asked.json()["degraded"] is True
+    assert asked.json()["text"] is None
+    assert elapsed < 15, "an unreachable model must degrade quickly, not hang"
+
+    assert client.get("/api/devices/999999/specs").status_code == 404
+    assert client.get("/api/manuals/999999/file").status_code == 404
+    assert client.post(f"/api/devices/{device_id}/query", json={"question": "x" * 2500}).status_code == 422
+    assert client.post(f"/api/devices/{device_id}/voice/command", json={"text": "   "}).status_code == 400
+    assert client.post(
+        f"/api/devices/{device_id}/telemetry/start", json={"mode": "simulator", "scenario": "nope"}
+    ).status_code == 400
+    assert client.post(
+        f"/api/devices/{device_id}/maintenance/entries", json={"work_performed": ""}
+    ).status_code == 400
+    assert client.put("/api/settings", json={"llm_endpoints": "not json"}).status_code == 400
+    assert client.put("/api/settings", json={"voice_mode": "shout"}).status_code == 400
+    unknown = client.get("/api/dtc/P9999")
+    assert unknown.status_code == 200
+    assert unknown.json()["known"] is False

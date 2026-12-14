@@ -63,6 +63,47 @@ def test_manual_sync_over_websocket(client):
     assert manual["action"] == "open"
 
 
+def test_socket_churn_leaves_no_rooms_behind(client):
+    device_id = _device(client)
+    for _ in range(5):
+        with client.websocket_connect(f"/ws/garage/{device_id}") as socket:
+            assert socket.receive_json()["type"] == "garage_state"
+            assert bus.client_count(device_id) == 1
+        assert bus.client_count(device_id) == 0
+        assert device_id not in bus.rooms
+
+
+def test_broadcast_survives_full_queues_and_listener_churn():
+    db.reset_db()
+
+    async def scenario():
+        bus.rooms.clear()
+        device_id = 77
+        slot = bus.register(device_id)
+        # More messages than the queue holds: the oldest are dropped, never raised.
+        for index in range(260):
+            await bus.publish(
+                device_id, {"type": "telemetry_tick", "pids": {"rpm": float(index)}, "dtcs": []}
+            )
+        assert slot.queue.qsize() <= 200
+
+        # A listener that unregisters mid-broadcast must not break the publish.
+        def listener(target_id, _message):
+            for live in list(bus.rooms.get(device_id, ())):
+                bus.unregister(target_id, live)
+
+        bus.add_listener(listener)
+        try:
+            await bus.publish(device_id, {"type": "voice_state", "state": "listening"})
+            await bus.publish_state(device_id)
+        finally:
+            bus.remove_listener(listener)
+        assert bus.client_count(device_id) == 0
+        assert device_id not in bus.rooms
+
+    asyncio.run(scenario())
+
+
 def test_two_clients_share_the_same_stream_and_late_joiners_get_a_snapshot(client):
     device_id = _device(client)
     with client.websocket_connect(f"/ws/garage/{device_id}") as first:
@@ -130,5 +171,17 @@ def test_tool_calls_publish_lab_and_manual_commands():
         assert opened["highlight"] == "torque"
         unknown = await run_tool(device_id, "no_such_tool", {})
         assert unknown["ok"] is False
+
+        # Malformed model arguments are answered, not raised.
+        for name, arguments in (
+            ("lookup_spec", {"vehicle_id": "not-a-number", "query": "torque"}),
+            ("lookup_spec", {}),
+            ("get_live_pids", {"pids": [None, 7, "rpm"]}),
+            ("open_manual_page", {"manual_id": None, "page_num": "abc"}),
+            ("focus_3d_part", {}),
+        ):
+            result = await run_tool(device_id, name, arguments)
+            assert isinstance(result, dict)
+            assert "ok" in result
 
     asyncio.run(scenario())

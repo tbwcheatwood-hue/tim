@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from app import db
 from app.services import runtime
 from app.services.diagnostic_service import evaluate_anomalies
@@ -272,6 +274,59 @@ def test_anomaly_detector_flags_each_threshold():
 
     cranking = [{"pids": {"battery_v": 11.4, "rpm": 0.0}}]
     assert evaluate_anomalies(cranking) == []
+
+
+def test_zero_hz_and_missing_pid_values_are_safe():
+    from app.services.extensions.obd_simulator import DrivewaySimulator
+
+    assert DrivewaySimulator("healthy_idle", hz=0).hz == 8.0
+    assert DrivewaySimulator("normal", hz=-4).hz == 8.0
+    assert DrivewaySimulator("normal", hz="0").hz == 8.0
+    tick = DrivewaySimulator("normal", hz=0).tick()
+    assert tick["pids"]["rpm"] > 0
+    assert RingBuffer(hz=0).maxlen == 1
+
+    assert decode_pid_value("0C", b"") is None
+    assert decode_pid_value("ZZ", bytes([1, 2])) is None
+    key, value = decode_pid_value("0C", bytes([0x0C]))
+    assert key == "rpm" and value > 0
+
+    blank = {
+        "pids": {
+            name: None
+            for name in ("stft_b1", "ltft_b1", "coolant_temp_c", "battery_v", "rpm", "misfire_count")
+        }
+    }
+    assert evaluate_anomalies([blank]) == []
+    assert evaluate_anomalies([{}, {"pids": {}}, {"pids": None}]) == []
+
+
+def test_replay_owns_the_room_until_it_stops():
+    _fresh()
+
+    async def scenario():
+        runtime.set_loop(asyncio.get_running_loop())
+        device_id = db.create_device("Exclusive", "vehicle")["id"]
+        session = await manager.start(device_id, mode="simulator", scenario="vacuum_leak")
+        start_recording(device_id, "exclusive")
+        for _ in range(20):
+            await session.push_sample()
+        stop_recording()
+        await manager.stop(device_id)
+        recording_id = db.list_recordings(device_id)[0]["id"]
+
+        await replay_session(device_id, recording_id, 0.5)
+        with pytest.raises(RuntimeError):
+            await manager.set_scenario(device_id, "normal")
+        with pytest.raises(RuntimeError):
+            await manager.clear_faults(device_id)
+
+        # Starting live polling ends the replay instead of interleaving with it.
+        await manager.start(device_id, mode="simulator", scenario="normal")
+        assert replay_status(device_id)["active"] is False
+        await manager.stop(device_id)
+
+    asyncio.run(scenario())
 
 
 def test_adapter_drop_loses_and_restores_the_link():
