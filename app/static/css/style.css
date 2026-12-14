@@ -286,6 +286,10 @@ body.hud-mode .lab-overlay { display: none; }
 }
 .lab-drop-hint {
   position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
+  /* `display: flex` would otherwise override the hidden attribute at load. */
+}
+.lab-drop-hint[hidden], .lab-overlay[hidden] { display: none; }
+.lab-drop-hint:not([hidden]) {
   border: 2px dashed var(--copper, #d97742); border-radius: 12px;
   background: rgba(9, 11, 15, 0.78); color: var(--copper, #d97742);
   font-size: 1rem; letter-spacing: 0.06em; text-transform: uppercase; pointer-events: none;

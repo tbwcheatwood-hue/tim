@@ -185,7 +185,7 @@ const LIGHTING = {
     environment: 1.3,
   },
   contrast: {
-    exposure: 0.94,
+    exposure: 1.02,
     hemi: { sky: 0x1d2430, ground: 0x0a0c0f, intensity: 0.16 },
     key: { color: 0xffe6c4, intensity: 2.4 },
     rim: { color: 0x6ea8ff, intensity: 2.7 },
@@ -457,6 +457,13 @@ export function createLab(canvas) {
   const tags = [];
   const torqueSprites = [];
   const framing = { active: false, center: new THREE.Vector3(), position: new THREE.Vector3() };
+  // Last fit of the mounted assembly: explode framing is derived from it, so
+  // dragging the slider never compounds a zoom.
+  const fitted = {
+    center: new THREE.Vector3(),
+    direction: new THREE.Vector3(0, 0.4, 1).normalize(),
+    distance: 5,
+  };
   const scratchWorld = new THREE.Vector3();
   const scratchEmissive = new THREE.Color();
   const scratchOffset = new THREE.Vector3();
@@ -678,6 +685,9 @@ export function createLab(canvas) {
     prepareExplode(root);
     isolated = null;
     focusName = null;
+    // Frame whatever was just mounted: a CAD model and the procedural engine
+    // are very different sizes, so a fixed camera leaves one of them tiny.
+    fitView();
     applyView();
     if (torqueOn) showTorque(true);
   }
@@ -711,6 +721,11 @@ export function createLab(canvas) {
             obj.userData.selectable = true;
             obj.castShadow = true;
             obj.receiveShadow = true;
+            // CAD exports often ship positions only: without normals the PBR
+            // shading is pure black, so derive them once on load.
+            if (obj.geometry && !obj.geometry.attributes.normal && obj.geometry.computeVertexNormals) {
+              obj.geometry.computeVertexNormals();
+            }
             // Baked PBR textures survive; an untextured CAD mesh gets the
             // procedural material that matches its name.
             if (!obj.material) {
@@ -879,6 +894,85 @@ export function createLab(canvas) {
 
   function setExplodedProgress(value) {
     explodeTarget = Math.max(0, Math.min(1, Number(value) || 0));
+    // Keep the opening assembly in frame: refit to the opened shape.
+    fitView(explodeTarget);
+  }
+
+  /**
+   * Frames the whole assembly: the distance comes from its bounding sphere, so
+   * a small brake corner and a full engine both fill the viewport.
+   */
+  function fitView(progress) {
+    if (!root) return;
+    root.updateMatrixWorld(true);
+    const amount = Math.max(0, Math.min(1, progress === undefined ? explodeTarget : Number(progress) || 0));
+    let box = extentFor(amount);
+    if (box.isEmpty()) box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) {
+      fitted.center.copy(DEFAULT_TARGET);
+      fitted.direction.copy(DEFAULT_CAMERA).normalize();
+      fitted.distance = DEFAULT_CAMERA.length();
+      applyFraming(explodeTarget);
+      return;
+    }
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const size = box.getSize(new THREE.Vector3());
+    const vertical = THREE.MathUtils.degToRad(camera.fov);
+    const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * Math.max(0.2, camera.aspect || 1));
+    // The camera looks along the diagonal, so the visible width of a box is
+    // wider than its x extent alone: use the diagonal footprint.
+    const footprint = (Math.abs(size.x) + Math.abs(size.z)) * 0.5;
+    const needHeight = Math.max(size.y, 0.4) / 2 / Math.tan(vertical / 2);
+    const needWidth = Math.max(footprint, 0.4) / 2 / Math.tan(horizontal / 2);
+    const distance = Math.min(
+      controls.maxDistance - 0.5,
+      Math.max(controls.minDistance + 0.3, Math.max(needHeight, needWidth) * 1.28),
+    );
+    fitted.center.copy(sphere.center);
+    // Keep the user's current orbit direction, otherwise a slider move would
+    // snap the camera back to the default corner.
+    const orbit = camera.position.clone().sub(controls.target);
+    fitted.direction.copy(orbit.lengthSq() > 1e-6 ? orbit.normalize() : DEFAULT_CAMERA.clone().normalize());
+    fitted.distance = distance;
+    applyFraming(amount);
+  }
+
+  /** Applies the last fit; the explode amount is already folded into it. */
+  function applyFraming(progress) {
+    void progress;
+    framing.center.copy(fitted.center);
+    framing.position.copy(fitted.center).addScaledVector(fitted.direction, fitted.distance);
+    framing.active = true;
+  }
+
+  /**
+   * Bounding box of the assembly as it would look at ``progress`` explode.
+   * Without this the top cover/timing parts leave the frame when the slider
+   * opens the engine, so the fit is taken on the opened shape.
+   */
+  function extentFor(progress) {
+    const box = new THREE.Box3();
+    if (!root) return box;
+    const part = new THREE.Box3();
+    const moved = new THREE.Vector3();
+    root.traverse((obj) => {
+      if (!obj.isMesh) return;
+      part.setFromObject(obj);
+      if (part.isEmpty()) return;
+      const offset = obj.userData.explodeOffset;
+      // The mesh is where the last animation frame put it: shift it by the
+      // difference to the requested amount, so a reset frames the closed
+      // engine even while the parts are still on their way back.
+      if (offset) {
+        const delta = progress - explodeNow;
+        if (Math.abs(delta) > 1e-3) {
+          moved.copy(offset).multiplyScalar(delta);
+          part.translate(moved);
+        }
+      }
+      box.union(part);
+    });
+    return box;
   }
 
   function resetView() {
@@ -889,9 +983,7 @@ export function createLab(canvas) {
     clearTags();
     explodeTarget = 0;
     viewMode = "solid";
-    framing.center.copy(DEFAULT_TARGET);
-    framing.position.copy(DEFAULT_CAMERA);
-    framing.active = true;
+    fitView();
     applyView();
   }
 

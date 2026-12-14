@@ -8,7 +8,7 @@
  */
 // Bump the name whenever the precached assets change: install fills the new
 // cache, activate deletes the old one, so no tablet keeps stale JS or CSS.
-const CACHE = "tim-v2-1";
+const CACHE = "tim-v2-2";
 const CACHE_PREFIX = "tim-";
 
 const PRECACHE = [
