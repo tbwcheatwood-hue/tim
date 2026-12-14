@@ -234,11 +234,32 @@ export function createLab(canvas) {
   const hot = new THREE.Color("#e53935");
 
   function resize() {
-    const width = canvas.clientWidth || (canvas.parentElement && canvas.parentElement.clientWidth) || 800;
-    const height = canvas.clientHeight || 480;
+    const parent = canvas.parentElement;
+    const width = canvas.clientWidth || (parent && parent.clientWidth) || 0;
+    const height = canvas.clientHeight || (parent && parent.clientHeight) || 0;
+    // A hidden panel reports 0 x 0: keep the last good size until it is shown.
+    if (width < 1 || height < 1) return;
+    // Follow the window between displays, otherwise the render stays blurry
+    // after the browser moves to a screen with another pixel ratio.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
-    camera.aspect = width / Math.max(1, height);
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
+  }
+
+  const TEXTURE_SLOTS = [
+    "map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap",
+    "aoMap", "alphaMap", "bumpMap", "displacementMap", "specularMap",
+    "lightMap", "envMap", "clearcoatMap", "sheenColorMap",
+  ];
+
+  function disposeMaterial(material) {
+    if (!material) return;
+    TEXTURE_SLOTS.forEach((slot) => {
+      const texture = material[slot];
+      if (texture && typeof texture.dispose === "function") texture.dispose();
+    });
+    material.dispose();
   }
 
   function disposeObject(obj) {
@@ -246,11 +267,7 @@ export function createLab(canvas) {
       if (child.geometry) child.geometry.dispose();
       const material = child.material;
       if (!material) return;
-      const list = Array.isArray(material) ? material : [material];
-      list.forEach((item) => {
-        if (item.map) item.map.dispose();
-        item.dispose();
-      });
+      (Array.isArray(material) ? material : [material]).forEach(disposeMaterial);
     });
   }
 
@@ -317,16 +334,30 @@ export function createLab(canvas) {
     if (torqueOn) showTorque(true);
   }
 
+  // Bumped on every mount request: a slow upload that finishes after the user
+  // already switched assembly must not overwrite the newer model.
+  let mountToken = 0;
+
   function setAssembly(id) {
+    mountToken += 1;
     mount(buildAssembly(THREE, id));
   }
 
   function loadCustom(url) {
+    mountToken += 1;
+    const token = mountToken;
     return new Promise((resolve, reject) => {
       loader.load(
         url,
         (gltf) => {
           const group = gltf.scene;
+          if (token !== mountToken) {
+            // A newer assembly won the race: free this download instead of
+            // leaking its GPU buffers.
+            disposeObject(group);
+            resolve(group);
+            return;
+          }
           group.traverse((obj) => {
             if (!obj.isMesh) return;
             obj.userData.selectable = true;
@@ -548,7 +579,15 @@ export function createLab(canvas) {
     return 0.5 + 0.5 * Math.sin(time * rate * Math.PI * 2);
   }
 
+  let rafHandle = null;
+
   function animate() {
+    if (document.hidden) {
+      // Stop the WebGL loop while the tab is in the background.
+      rafHandle = null;
+      return;
+    }
+    rafHandle = requestAnimationFrame(animate);
     const dt = Math.min(0.05, clock.getDelta());
     const now = clock.elapsedTime;
     const rpm = Number(pids.rpm || 0);
@@ -618,14 +657,19 @@ export function createLab(canvas) {
 
     controls.update();
     renderer.render(scene, camera);
-    requestAnimationFrame(animate);
   }
 
   const observer = new ResizeObserver(resize);
   observer.observe(canvas.parentElement || canvas);
   resize();
   setAssembly("inline4_engine");
-  requestAnimationFrame(animate);
+  rafHandle = requestAnimationFrame(animate);
+
+  document.addEventListener("visibilitychange", () => {
+    // Drop the wall-clock gap of the pause so parts do not jump on return.
+    clock.getDelta();
+    if (!document.hidden && rafHandle === null) rafHandle = requestAnimationFrame(animate);
+  });
 
   function isolate(name) {
     isolated = name || null;

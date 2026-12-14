@@ -211,17 +211,15 @@ def render_speech(text: str, engine: str = "auto") -> bytes:
 
 
 def play_on_host(wav_bytes: bytes) -> str | None:
-    player = shutil.which("pw-play") or shutil.which("paplay") or shutil.which("aplay")
-    if not player:
-        return None
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
-        handle.write(wav_bytes)
-        path = handle.name
-    command = [player, path]
-    if Path(player).name == "aplay":
-        command = [player, "-q", path]
-    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return player
+    """Host playback that barge-in can actually stop.
+
+    This used to spawn a player that nobody reaped and that the barge-in watch
+    could not see, so every call leaked one process and one temporary WAV. It
+    now goes through play(), which tracks the process, deletes the file and
+    honours stop_immediately().
+    """
+    played = play(wav=wav_bytes)
+    return played.get("player")
 
 
 # ------------------------------------------------------- playback control ----
@@ -267,6 +265,11 @@ def stop_immediately() -> dict:
                 proc.wait(timeout=0.15)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    # Reap the killed player: an unwaited child stays a zombie.
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
             stopped = True
         except Exception:  # noqa: BLE001 -- the process may already be gone
             stopped = False
@@ -280,6 +283,8 @@ def play(
     device_id: int | None = None,
 ) -> dict:
     """Plays speech on the host and tracks it for instant cancellation."""
+    # One voice at a time: new speech ends the previous utterance.
+    stop_immediately()
     cancel_event.clear()
     if wav is None:
         if not text:
@@ -331,14 +336,24 @@ def play(
     return {"playing": True, "player": player, "pid": proc.pid, "device_id": device_id}
 
 
+def _stop_in_background() -> None:
+    """Runs stop_immediately() off the caller's thread.
+
+    Listeners are called from bus.publish() on the event loop, and
+    stop_immediately() waits up to 150 ms for the player to exit. Blocking the
+    loop there would stall the 8 Hz telemetry poll on every barge-in.
+    """
+    threading.Thread(target=stop_immediately, daemon=True).start()
+
+
 def _barge_in_listener(device_id: int, message: dict) -> None:
     """Bus observer: the first frame of speech ends any active playback."""
     try:
         kind = (message or {}).get("type")
         if kind == "vad_speech_start":
-            stop_immediately()
+            _stop_in_background()
         elif kind == "voice_state" and message.get("state") == "listening" and is_speaking():
-            stop_immediately()
+            _stop_in_background()
     except Exception:  # noqa: BLE001 -- a listener must never break the bus
         return
 

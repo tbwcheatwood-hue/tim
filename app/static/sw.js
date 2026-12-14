@@ -6,7 +6,10 @@
  * the two read-only JSON feeds the HUD shows (specs, maintenance). Never caches
  * the WebSocket or any writing API call.
  */
-const CACHE = "tim-v2";
+// Bump the name whenever the precached assets change: install fills the new
+// cache, activate deletes the old one, so no tablet keeps stale JS or CSS.
+const CACHE = "tim-v2-1";
+const CACHE_PREFIX = "tim-";
 
 const PRECACHE = [
   "/",
@@ -75,6 +78,22 @@ async function cacheFirst(request) {
   }
 }
 
+async function navigateOffline(request) {
+  try {
+    return await fetch(request);
+  } catch (error) {
+    const cached = await caches.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    // The library shell is precached, so a device page still opens offline.
+    const shell = await caches.match("/");
+    if (shell) return shell;
+    return new Response("Offline and this page was never cached.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain" },
+    });
+  }
+}
+
 async function networkFirst(request) {
   try {
     const response = await fetch(request);
@@ -121,7 +140,11 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(
+        keys
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE)
+          .map((key) => caches.delete(key)),
+      ))
       .then(() => self.clients.claim()),
   );
 });
@@ -135,6 +158,10 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate" && url.searchParams.get("shortcut")) {
     event.respondWith(openShortcut(url.searchParams.get("shortcut")));
+    return;
+  }
+  if (request.mode === "navigate") {
+    event.respondWith(navigateOffline(request));
     return;
   }
 

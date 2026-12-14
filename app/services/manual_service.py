@@ -95,18 +95,32 @@ def detect_section_headings(pages: list[tuple[int, str]]) -> list[dict]:
 
 
 def ingest_pdf(device_id: int, filename: str, data: bytes) -> dict:
-    if not filename.lower().endswith(".pdf"):
+    """Stores one service manual and indexes its pages.
+
+    Every failure raises ``ValueError`` with a sentence the UI can show, and a
+    manual that cannot be parsed leaves no row and no file behind.
+    """
+    safe_name = Path(filename or "manual.pdf").name or "manual.pdf"
+    if not safe_name.lower().endswith(".pdf"):
         raise ValueError("Service manuals must be PDF files.")
+    if not data:
+        raise ValueError("The PDF file was empty.")
+    if len(data) > settings.max_pdf_bytes:
+        raise ValueError("That PDF is larger than the upload limit.")
     if not db.get_device(device_id):
         raise ValueError("Device not found.")
-    manual_id = db.add_manual(device_id, filename, f"{device_id}-{filename}", 0)
+    manual_id = db.add_manual(device_id, safe_name, f"{device_id}-{safe_name}", 0)
     folder = settings.upload_dir / str(device_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{manual_id}.pdf"
-    path.write_bytes(data)
-    db.update_device(device_id, {})
-    _run_path_update(manual_id, path.name)
-    pages = extract_pages(path)
+    try:
+        path.write_bytes(data)
+        _run_path_update(manual_id, path.name)
+        pages = extract_pages(path)
+    except Exception as exc:  # pypdf raises its own error classes here
+        db.delete_manual(manual_id)
+        path.unlink(missing_ok=True)
+        raise ValueError("That file could not be read as a PDF.") from exc
     headed = detect_section_headings(pages)
     db.replace_pages(manual_id, headed)
     db.update_manual_pages(manual_id, len(headed))
@@ -184,4 +198,9 @@ def _run_path_update(manual_id: int, stored_name: str) -> None:
 
 
 def manual_path(manual: dict) -> Path:
-    return settings.upload_dir / str(manual["device_id"]) / manual["stored_name"]
+    """Absolute path of one stored PDF, confined to its device folder."""
+    base = (settings.upload_dir / str(manual["device_id"])).resolve()
+    path = (base / Path(str(manual.get("stored_name") or "")).name).resolve()
+    if path.parent != base:
+        raise ValueError("The stored manual path is not inside the data directory.")
+    return path

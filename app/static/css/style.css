@@ -127,7 +127,9 @@ button.ptt { min-width: 100%; min-height: 52px; font-size: 1.05rem; }
   box-shadow: inset 0 0 0 1px var(--copper), 0 2px 0 #07080a;
   color: #ffd9bd;
 }
-.tab-panels { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+/* Wide ledger/spec tables scroll inside the panel instead of pushing the page
+   sideways on a phone or tablet. */
+.tab-panels { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow-x: auto; }
 .tab-panel { display: grid; gap: 10px; }
 .tab-panel[hidden] { display: none; }
 .panel-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -214,8 +216,10 @@ button.ptt { min-width: 100%; min-height: 52px; font-size: 1.05rem; }
   font-weight: 700;
   line-height: 1.05;
 }
-#hud-scope { width: 100%; height: auto; background: #06080a; border-radius: 12px; }
-.hud-alerts { display: flex; flex-wrap: wrap; gap: 8px; font-size: 1.05rem; }
+#hud-scope { width: 100%; height: auto; min-height: 0; background: #06080a; border-radius: 12px; }
+.hud-alerts { display: flex; flex-wrap: wrap; gap: 8px; font-size: 1.05rem; color: var(--ink); }
+.hud-alerts[data-state="ok"] { color: var(--olive); }
+.hud-alerts[data-state="alert"] { color: #ffd7d4; font-weight: 600; }
 .hud-captions {
   min-height: 3.2rem;
   padding-top: 8px;
@@ -265,5 +269,7 @@ body.hud-mode .build-tools { display: none; }
   .part-card { top: auto; bottom: 12px; }
   .hud-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .hud-overlay { padding: 10px; }
+  .hud-value { font-size: clamp(1.6rem, 9vw, 2.6rem); }
   #scope { min-height: 220px; }
+  .ledger-table, .spec-table, .interval-table { min-width: 520px; }
 }

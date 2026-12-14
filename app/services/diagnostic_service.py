@@ -518,7 +518,8 @@ def start_tree(device_id: int, dtc_code: str) -> dict:
         raise ValueError(f"No guided diagnostic tree is stored for {key or 'that code'}")
     with _tree_lock:
         _trees[int(device_id)] = {"code": key, "index": 0, "status": "active", "history": []}
-    payload = _payload(device_id)
+        # Build the payload under the lock: a concurrent stop must not race it.
+        payload = _payload(device_id)
     _publish(device_id, payload)
     return payload
 
@@ -556,7 +557,7 @@ def advance_tree(device_id: int, action: str) -> dict:
             state["index"] = 0
             state["status"] = "active"
             state["history"] = []
-    payload = _payload(device_id)
+        payload = _payload(device_id)
     _publish(device_id, payload)
     return payload
 
@@ -565,7 +566,7 @@ def current_tree(device_id: int) -> dict | None:
     with _tree_lock:
         if int(device_id) not in _trees:
             return None
-    return _payload(device_id)
+        return _payload(device_id)
 
 
 def stop_tree(device_id: int) -> dict:

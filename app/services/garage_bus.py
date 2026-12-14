@@ -59,7 +59,13 @@ class GarageBus:
         return slot
 
     def unregister(self, device_id: int, slot: Slot) -> None:
-        self.rooms[int(device_id)].discard(slot)
+        room = self.rooms.get(int(device_id))
+        if room is None:
+            return
+        room.discard(slot)
+        if not room:
+            # defaultdict would otherwise keep one empty set per device forever.
+            self.rooms.pop(int(device_id), None)
 
     def client_count(self, device_id: int) -> int:
         return len(self.rooms.get(int(device_id), ()))

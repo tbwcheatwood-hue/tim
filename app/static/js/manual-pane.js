@@ -55,6 +55,30 @@ async function fetchJson(path, options) {
   }
 }
 
+/** Releases the PDF.js document: its worker, page cache and canvases. */
+function disposeDocument() {
+  const pdf = state.pdf;
+  state.pdf = null;
+  if (!pdf || typeof pdf.destroy !== "function") return;
+  try {
+    const pending = pdf.destroy();
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch (error) {
+    /* already torn down */
+  }
+}
+
+function cancelRender() {
+  const task = state.renderTask;
+  state.renderTask = null;
+  if (!task) return;
+  try {
+    task.cancel();
+  } catch (error) {
+    /* a finished render task does not need cancelling */
+  }
+}
+
 function pageUrl(manualId, page) {
   if (!state.deviceId) return "";
   return `/viewer/${state.deviceId}?manual=${encodeURIComponent(String(manualId))}&page=${page}`;
@@ -208,6 +232,7 @@ export async function openManual(container, url, page = 1, highlight = "", meta 
     const match = String(url).match(/\/api\/manuals\/(\d+)\/file/);
     if (match) state.manualId = match[1];
   }
+  cancelRender();
   container.hidden = false;
   container.innerHTML = "";
   if (!url) {
@@ -217,11 +242,13 @@ export async function openManual(container, url, page = 1, highlight = "", meta 
   const token = (state.renderToken += 1);
   try {
     if (state.url !== url || !state.pdf) {
+      // A different PDF replaced the last one: free its worker and page cache.
+      disposeDocument();
       state.url = url;
       state.pdf = await pdfjsLib.getDocument(url).promise;
     }
   } catch (error) {
-    state.pdf = null;
+    disposeDocument();
     state.url = "";
     container.append(banner("This manual could not be opened. It may be missing from the data directory."));
     return null;
@@ -257,11 +284,7 @@ export async function openManual(container, url, page = 1, highlight = "", meta 
   canvas.style.height = "auto";
   stage.append(canvas);
 
-  try {
-    if (state.renderTask) state.renderTask.cancel();
-  } catch (error) {
-    /* a finished render task does not need cancelling */
-  }
+  cancelRender();
   const ctx = canvas.getContext("2d");
   const task = pdfPage.render({ canvasContext: ctx, viewport });
   state.renderTask = task;
@@ -298,6 +321,9 @@ export async function changePage(delta) {
 
 export function closeManual(container) {
   const target = container || state.container;
+  cancelRender();
+  disposeDocument();
+  state.url = "";
   if (!target) return;
   target.hidden = true;
   target.innerHTML = "";

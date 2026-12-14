@@ -80,6 +80,8 @@ const state = {
   assistant: "",
   hudOpen: false,
   socket: null,
+  heartbeat: null,
+  reconnectTimer: null,
   reconnectDelay: 800,
 };
 
@@ -191,12 +193,35 @@ function scopeLength() {
   return Math.max(1, first.values.length);
 }
 
-function drawSingleScope(canvas, channels, options = {}) {
-  if (!canvas) return;
+/**
+ * Matches a canvas backing store to its CSS box, so the scope stays sharp on a
+ * high-DPI shop tablet and never stretches when the panel or the HUD resizes.
+ * Callers draw in CSS pixels; the returned context is pre-scaled by the DPR.
+ */
+function prepareCanvas(canvas) {
+  if (!canvas) return null;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const width = canvas.width;
-  const height = canvas.height;
+  if (!ctx) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.round(canvas.clientWidth || 0);
+  const height = Math.round(canvas.clientHeight || 0);
+  // A canvas in a hidden tab or an unopened HUD has no box: skip the frame
+  // instead of resizing the backing store from its own pixel size.
+  if (width < 1 || height < 1) return null;
+  const backingWidth = Math.round(width * dpr);
+  const backingHeight = Math.round(height * dpr);
+  if (canvas.width !== backingWidth || canvas.height !== backingHeight) {
+    canvas.width = backingWidth;
+    canvas.height = backingHeight;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, width, height };
+}
+
+function drawSingleScope(canvas, channels, options = {}) {
+  const prepared = prepareCanvas(canvas);
+  if (!prepared) return;
+  const { ctx, width, height } = prepared;
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = options.background || "#090b0f";
   ctx.fillRect(0, 0, width, height);
@@ -383,7 +408,7 @@ function updateHud(pids) {
 let anomalyTimer = null;
 
 async function pollAnomalies() {
-  if (!deviceId || !state.hudOpen) return;
+  if (!deviceId || !state.hudOpen || document.hidden) return;
   const { ok, data } = await api(`/api/devices/${deviceId}/telemetry/anomalies`);
   if (!ok || !data) return;
   const flagged = new Map();
@@ -489,12 +514,9 @@ function gauge(id, text) {
 }
 
 function drawSpark() {
-  const spark = byId("o2-spark");
-  if (!spark) return;
-  const ctx = spark.getContext("2d");
-  if (!ctx) return;
-  const w = spark.width;
-  const h = spark.height;
+  const prepared = prepareCanvas(byId("o2-spark"));
+  if (!prepared) return;
+  const { ctx, width: w, height: h } = prepared;
   ctx.clearRect(0, 0, w, h);
   ctx.strokeStyle = "#8bc34a";
   ctx.lineWidth = 2;
@@ -509,23 +531,26 @@ function drawSpark() {
 }
 
 function drawWave() {
-  const wave = byId("voice-wave");
-  if (!wave) return;
-  const ctx = wave.getContext("2d");
-  if (!ctx) return;
-  const w = wave.width;
-  const h = wave.height;
+  const prepared = prepareCanvas(byId("voice-wave"));
+  if (!prepared) return;
+  const { ctx, width: w, height: h } = prepared;
   ctx.clearRect(0, 0, w, h);
   ctx.strokeStyle = state.voice === "speaking" ? "#d97742" : "#b388ff";
   ctx.lineWidth = 2;
   ctx.beginPath();
   const now = performance.now() / 1000;
+  // One sample buffer per frame: allocating inside the loop churned ~1 MB/s
+  // of short-lived arrays while the mic was open.
+  let samples = null;
+  if (analyser) {
+    if (!waveData || waveData.length !== analyser.fftSize) waveData = new Uint8Array(analyser.fftSize);
+    analyser.getByteTimeDomainData(waveData);
+    samples = waveData;
+  }
   for (let i = 0; i < w; i += 4) {
     let amp = 0.15;
-    if (analyser) {
-      const data = new Uint8Array(analyser.fftSize);
-      analyser.getByteTimeDomainData(data);
-      amp = Math.abs(data[i % data.length] - 128) / 128;
+    if (samples) {
+      amp = Math.abs(samples[i % samples.length] - 128) / 128;
     } else if (state.voice === "speaking") {
       amp = 0.35 + 0.25 * Math.sin(now * 14 + i * 0.08);
     }
@@ -580,6 +605,10 @@ function applyTick(message) {
 function renderPills(codes) {
   const pills = byId("dtc-pills");
   if (!pills) return;
+  // Telemetry ticks arrive at 8 Hz: only rebuild the row when a code changes.
+  const key = (codes || []).join(",");
+  if (pills.dataset.codes === key) return;
+  pills.dataset.codes = key;
   pills.innerHTML = "";
   (codes || []).forEach((code) => {
     const pill = document.createElement("button");
@@ -740,7 +769,7 @@ async function refreshMaintenance() {
   host.innerHTML = `
     <div class="panel-head">
       <h2>Maintenance log</h2>
-      <p class="muted">${payload.totals.count} entries · ${payload.totals.cost} spent · last mileage ${esc(payload.last_mileage ?? "--")}</p>
+      <p class="muted">${esc(payload.totals.count)} entries · ${esc(payload.totals.cost)} spent · last mileage ${esc(payload.last_mileage ?? "--")}</p>
     </div>
     <form id="ledger-form" class="stack">
       <input name="work_performed" placeholder="Work performed (oil + filter, brake pads...)" value="${esc(editing ? editing.work_performed || editing.note : "")}" required>
@@ -847,7 +876,7 @@ async function refreshSpecSheet() {
           <tr data-category="${esc(spec.category)}" data-key="${esc((spec.spec_key || "").toLowerCase())}">
             <td>${esc(spec.spec_key)}</td>
             <td>${esc(spec.spec_value)} ${esc(spec.unit || "")}</td>
-            <td>${spec.manual_page ? `<button class="tactile" type="button" data-page="${spec.manual_page}" data-manual="${spec.manual_id || ""}">p${spec.manual_page}</button>` : "--"}</td>
+            <td>${spec.manual_page ? `<button class="tactile" type="button" data-page="${esc(spec.manual_page)}" data-manual="${esc(spec.manual_id ?? "")}">p${esc(spec.manual_page)}</button>` : "--"}</td>
             <td>${spec.part_3d_id ? `<button class="tactile" type="button" data-part="${esc(spec.part_3d_id)}">${esc(spec.part_3d_id)}</button>` : "--"}</td>
           </tr>`).join("") || '<tr><td colspan="4" class="muted">No specs extracted yet. Upload a manual or reindex it.</td></tr>'}
       </tbody>
@@ -1105,7 +1134,7 @@ async function refreshRecordings() {
       <button class="tactile" type="button" data-replay-action="stop">Stop</button>
       <input id="replay-seek" placeholder="Seek seconds" inputmode="decimal">
       <button class="tactile" type="button" data-replay-action="seek">Seek</button>
-      <span class="muted">${replay.active ? `playing x${replay.speed} at ${replay.position}s` : "no replay running"}</span>
+      <span class="muted">${replay.active ? `playing x${esc(replay.speed)} at ${esc(replay.position)}s` : "no replay running"}</span>
     </div>
   `;
   const toggle = byId("record-toggle");
@@ -1306,23 +1335,47 @@ function handleSocket(message) {
   }
 }
 
+function scheduleReconnect() {
+  if (!deviceId || state.reconnectTimer) return;
+  const base = Math.max(800, Math.min(15000, state.reconnectDelay));
+  // Jitter stops a shop full of tablets reconnecting in lockstep after a
+  // server restart.
+  const wait = base + Math.round(base * 0.25 * Math.random());
+  state.reconnectDelay = Math.min(15000, base * 1.6);
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    connectSocket();
+  }, wait);
+}
+
 function connectSocket() {
   if (!deviceId) return;
+  // Never open a second socket: CONNECTING and OPEN both count as live.
+  if (state.socket && state.socket.readyState <= WebSocket.OPEN) return;
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
   const protocol = location.protocol === "https:" ? "wss" : "ws";
   let socket;
   try {
     socket = new WebSocket(`${protocol}://${location.host}/ws/garage/${deviceId}`);
   } catch (error) {
-    setTimeout(connectSocket, state.reconnectDelay);
+    scheduleReconnect();
     return;
   }
   state.socket = socket;
   socket.addEventListener("open", () => {
     state.reconnectDelay = 800;
-    socket.send(JSON.stringify({ type: "ping" }));
+    state.connected = true;
+    try {
+      socket.send(JSON.stringify({ type: "ping" }));
+    } catch (error) {
+      /* the close handler reconnects */
+    }
     if (state.heartbeat) clearInterval(state.heartbeat);
     state.heartbeat = setInterval(() => {
-      if (socket.readyState === 1) {
+      if (socket.readyState === WebSocket.OPEN) {
         try {
           socket.send(JSON.stringify({ type: "ping" }));
         } catch (error) {
@@ -1342,8 +1395,12 @@ function connectSocket() {
   });
   socket.addEventListener("close", () => {
     state.connected = false;
-    setTimeout(connectSocket, state.reconnectDelay);
-    state.reconnectDelay = Math.min(15000, state.reconnectDelay * 1.6);
+    if (state.heartbeat) {
+      clearInterval(state.heartbeat);
+      state.heartbeat = null;
+    }
+    if (state.socket === socket) state.socket = null;
+    scheduleReconnect();
   });
   socket.addEventListener("error", () => {
     try {
@@ -1354,9 +1411,32 @@ function connectSocket() {
   });
 }
 
+window.addEventListener("pagehide", () => {
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  if (state.heartbeat) clearInterval(state.heartbeat);
+  state.heartbeat = null;
+  const socket = state.socket;
+  state.socket = null;
+  if (socket) {
+    try {
+      socket.close();
+    } catch (error) {
+      /* nothing left to close */
+    }
+  }
+});
+
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  state.reconnectDelay = 800;
+  connectSocket();
+});
+
 // -------------------------------------------------------------- interactions ----
 
 let analyser = null;
+let waveData = null;
 let pttStream = null;
 let recorder = null;
 let recordChunks = [];
@@ -1366,14 +1446,21 @@ async function beginPtt() {
   if (pttDown) return;
   pttDown = true;
   setVoice("listening");
+  let stream = null;
   try {
-    pttStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
     pttDown = false;
     setVoice("idle");
     note("Microphone permission was denied. Type the command instead.");
     return;
   }
+  if (!pttDown) {
+    // The key went up while the permission prompt or the mic was opening.
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  pttStream = stream;
   try {
     const ctx = ensureAudio();
     if (ctx) {
@@ -1393,6 +1480,8 @@ async function beginPtt() {
   }
   if (!recorder) {
     pttDown = false;
+    pttStream.getTracks().forEach((track) => track.stop());
+    pttStream = null;
     setVoice("idle");
     note("This browser cannot record audio. Type the command instead.");
     return;
@@ -1405,7 +1494,10 @@ async function beginPtt() {
     const blob = new Blob(recordChunks, { type: recorder.mimeType || "audio/webm" });
     const form = new FormData();
     form.append("file", blob, "utterance.webm");
-    if (pttStream) pttStream.getTracks().forEach((track) => track.stop());
+    if (pttStream) {
+      pttStream.getTracks().forEach((track) => track.stop());
+      pttStream = null;
+    }
     analyser = null;
     const { ok, data } = await api(`/api/devices/${deviceId}/voice/transcribe`, { method: "POST", body: form });
     if (!ok || !data) {
@@ -1430,6 +1522,12 @@ function endPtt() {
   if (!pttDown) return;
   pttDown = false;
   if (recorder && recorder.state === "recording") recorder.stop();
+  else if (pttStream) {
+    // No recorder is running yet: release the mic so the lamp goes out.
+    pttStream.getTracks().forEach((track) => track.stop());
+    pttStream = null;
+    analyser = null;
+  }
 }
 
 async function sendCommand(text) {
@@ -1789,19 +1887,41 @@ function bindControls() {
 // ------------------------------------------------------------------- frame ----
 
 let lastFrame = 0;
+let lastHudFrame = 0;
+let frameHandle = null;
 
 function frame(timestamp) {
-  requestAnimationFrame(frame);
+  if (document.hidden) {
+    // A background tab stops drawing: no rAF loop on an idle shop tablet.
+    frameHandle = null;
+    return;
+  }
+  frameHandle = requestAnimationFrame(frame);
   // One draw per animation frame, capped near 60 fps.
   if (timestamp - lastFrame < 14) return;
   lastFrame = timestamp;
   if (scope.canvas) drawSingleScope(scope.canvas, CHANNELS);
-  if (state.hudOpen && scope.hudCanvas) {
+  // Telemetry arrives at 8 Hz, so the garage HUD redraws at 20 fps: the slice
+  // copies it makes every frame cost a third of the garbage this way.
+  if (state.hudOpen && scope.hudCanvas && timestamp - lastHudFrame >= 45) {
+    lastHudFrame = timestamp;
     const windowed = CHANNELS.map((channel) => ({ ...channel, values: channel.values.slice(-200) }));
     drawSingleScope(scope.hudCanvas, windowed, { background: "#090b0f", thin: true, windowed: true });
   }
   drawWave();
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (frameHandle) cancelAnimationFrame(frameHandle);
+    frameHandle = null;
+    return;
+  }
+  if (frameHandle === null) {
+    lastFrame = 0;
+    frameHandle = requestAnimationFrame(frame);
+  }
+});
 
 // -------------------------------------------------------------------- boot ----
 
@@ -1812,7 +1932,7 @@ function boot() {
   buildHud();
   bindControls();
   pushSample({});
-  requestAnimationFrame(frame);
+  frameHandle = requestAnimationFrame(frame);
   if (!deviceId) return;
   connectSocket();
   refreshMeta();

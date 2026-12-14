@@ -22,15 +22,19 @@
 import { openManual, setManualContext } from "/static/js/manual-pane.js";
 const viewer = document.getElementById("viewer");
 const pick = document.getElementById("manual-pick");
+const device = {{ device.id|tojson }};
+const fallbackPage = {{ (page or 1)|tojson }};
+const fallbackHighlight = {{ (highlight or "")|tojson }};
 const params = new URLSearchParams(location.search);
-setManualContext({ deviceId: "{{ device.id }}", manualId: pick.value });
-async function show() {
-  const page = Number(params.get("page") || "{{ page }}");
-  const highlight = params.get("q") || params.get("highlight") || "{{ highlight }}";
-  setManualContext({ deviceId: "{{ device.id }}", manualId: pick.value });
-  await openManual(viewer, `/api/manuals/${pick.value}/file`, page, highlight);
+function show() {
+  if (!viewer || !pick || !pick.value) return;
+  const page = Number(params.get("page") || fallbackPage) || 1;
+  const highlight = params.get("q") || params.get("highlight") || fallbackHighlight;
+  setManualContext({ deviceId: device, manualId: pick.value });
+  openManual(viewer, `/api/manuals/${encodeURIComponent(pick.value)}/file`, page, highlight)
+    .catch(() => {});
 }
-pick.addEventListener("change", show);
+if (pick) pick.addEventListener("change", show);
 show();
 </script>
 {% endif %}

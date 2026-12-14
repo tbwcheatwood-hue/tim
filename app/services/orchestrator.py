@@ -14,6 +14,7 @@ from app.services.extensions.obd import manager
 from app.services.garage_bus import bus
 
 MAX_TOOL_TURNS = 4
+MAX_TOOL_CALLS = 8
 
 
 def public_diagnosis(result: dict) -> dict:
@@ -194,6 +195,8 @@ async def run_tool(device_id: int, name: str, arguments: dict | None = None) -> 
             rows = spec_service.lookup_spec(vehicle_id, query, limit=5)
         except (ImportError, AttributeError):
             rows = _specs_fallback(vehicle_id, query, 5)
+        except Exception as exc:  # noqa: BLE001 -- a tool reports, it never 500s
+            return {"ok": False, "error": f"Spec lookup failed: {exc.__class__.__name__}"}
         return {"ok": True, "result": {"query": query, "specs": rows}}
 
     if name == "open_manual_page":
@@ -273,6 +276,8 @@ async def answer_with_tools(device_id: int, question: str, context: str = "") ->
                 break
         text = "".join(text_parts).strip()
         if calls:
+            # A runaway model can ask for every tool at once; cap one turn's calls.
+            calls = calls[:MAX_TOOL_CALLS]
             assistant_message: dict[str, Any] = {
                 "role": "assistant",
                 "content": text or None,
@@ -289,7 +294,7 @@ async def answer_with_tools(device_id: int, question: str, context: str = "") ->
             for call in calls:
                 try:
                     arguments = json.loads(call.get("arguments") or "{}")
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, TypeError):
                     arguments = {}
                 outcome = await run_tool(device_id, call["name"], arguments if isinstance(arguments, dict) else {})
                 used.append(call["name"])
@@ -325,4 +330,4 @@ async def answer_with_tools(device_id: int, question: str, context: str = "") ->
             return {"text": text, "tool_calls": used, "turns": turn, "degraded": False}
         if failed or not calls:
             break
-    return {"text": None, "tool_calls": used, "turns": 0, "degraded": True}
+    return {"text": None, "tool_calls": used, "turns": MAX_TOOL_TURNS, "degraded": True}

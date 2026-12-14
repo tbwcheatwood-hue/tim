@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -110,7 +111,7 @@ class VehicleIn(BaseModel):
 
 
 class QueryIn(BaseModel):
-    question: str
+    question: str = Field(max_length=2000)
 
 
 class MaintenanceIn(BaseModel):
@@ -143,7 +144,7 @@ class ScenarioIn(BaseModel):
 
 
 class VoiceText(BaseModel):
-    text: str
+    text: str = Field(max_length=2000)
     play_local: bool = False
 
 
@@ -173,6 +174,32 @@ def _device_or_404(device_id: int) -> dict:
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
     return device
+
+
+async def _device_or_404_async(device_id: int) -> dict:
+    """The same lookup for ``async def`` routes, off the event loop."""
+    device = await run_in_threadpool(db.get_device, device_id)
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return device
+
+
+async def _read_upload(file: UploadFile, limit: int, label: str) -> bytes:
+    """Reads an upload one megabyte at a time and enforces its size ceiling."""
+    blocks: list[bytes] = []
+    size = 0
+    while True:
+        block = await file.read(1024 * 1024)
+        if not block:
+            break
+        size += len(block)
+        if size > limit:
+            raise HTTPException(status_code=413, detail=f"That {label} is larger than the upload limit")
+        blocks.append(block)
+    data = b"".join(blocks)
+    if not data:
+        raise HTTPException(status_code=400, detail=f"The {label} was empty")
+    return data
 
 
 def _part_payload(device_id: int, mesh_name: str, model_id: str) -> dict:
@@ -395,10 +422,11 @@ def api_manuals(device_id: int):
 
 @app.post("/api/devices/{device_id}/manuals")
 async def api_upload_manual(device_id: int, file: UploadFile = File(...)):
-    _device_or_404(device_id)
-    data = await file.read()
+    await _device_or_404_async(device_id)
+    data = await _read_upload(file, settings.max_pdf_bytes, "PDF")
     try:
-        return ingest_pdf(device_id, file.filename or "manual.pdf", data)
+        # PDF parsing is blocking work: keep it off the event loop.
+        return await run_in_threadpool(ingest_pdf, device_id, file.filename or "manual.pdf", data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -408,8 +436,11 @@ def api_manual_file(manual_id: int):
     manual = db.get_manual(manual_id)
     if not manual:
         raise HTTPException(status_code=404, detail="Manual not found")
-    path = manual_path(manual)
-    if not path.exists():
+    try:
+        path = manual_path(manual)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="Manual file is missing")
     return FileResponse(path, media_type="application/pdf", filename=manual["filename"])
 
@@ -427,8 +458,11 @@ def api_extract_specs(device_id: int):
 
     count = 0
     for manual in db.list_manuals(device_id):
-        path = manual_path(manual)
-        if not path.exists():
+        try:
+            path = manual_path(manual)
+        except ValueError:
+            continue
+        if not path.is_file():
             continue
         from app.services.manual_service import extract_pages
 
@@ -488,15 +522,16 @@ def api_delete_part(device_id: int, mesh_name: str, model_id: str | None = None)
 
 @app.post("/api/devices/{device_id}/models3d")
 async def api_upload_model(device_id: int, file: UploadFile = File(...)):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     name = Path(file.filename or "model.glb").name
-    if not name.lower().endswith((".glb", ".gltf")):
+    if not name or not name.lower().endswith((".glb", ".gltf")):
         raise HTTPException(status_code=400, detail="Upload a .glb or .gltf assembly")
+    data = await _read_upload(file, settings.max_model_bytes, "3D model")
     folder = settings.model_dir / str(device_id)
-    folder.mkdir(parents=True, exist_ok=True)
+    await run_in_threadpool(folder.mkdir, parents=True, exist_ok=True)
     target = folder / name
-    target.write_bytes(await file.read())
-    db.update_device(device_id, {"custom_model": name, "model3d_id": "custom"})
+    await run_in_threadpool(target.write_bytes, data)
+    await run_in_threadpool(db.update_device, device_id, {"custom_model": name, "model3d_id": "custom"})
     return {"model_id": "custom", "filename": name, "url": f"/api/devices/{device_id}/models3d/{name}"}
 
 
@@ -504,8 +539,9 @@ async def api_upload_model(device_id: int, file: UploadFile = File(...)):
 def api_model_file(device_id: int, filename: str):
     _device_or_404(device_id)
     safe = Path(filename).name
-    path = settings.model_dir / str(device_id) / safe
-    if not path.exists():
+    folder = (settings.model_dir / str(device_id)).resolve()
+    path = (folder / safe).resolve()
+    if path.parent != folder or not path.is_file():
         raise HTTPException(status_code=404, detail="Model not found")
     media = "model/gltf+json" if safe.endswith(".gltf") else "model/gltf-binary"
     return FileResponse(path, media_type=media, filename=safe)
@@ -513,27 +549,33 @@ def api_model_file(device_id: int, filename: str):
 
 @app.post("/api/devices/{device_id}/telemetry/start")
 async def api_telemetry_start(device_id: int, body: TelemetryStart):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     if body.scenario not in SCENARIOS:
         raise HTTPException(status_code=400, detail="Unknown simulator scenario")
     if body.mode not in {"simulator", "serial", "rfcomm", "tcp", "auto"}:
         raise HTTPException(status_code=400, detail="Unknown telemetry mode")
-    session = await manager.start(
-        device_id,
-        mode=body.mode,
-        scenario=body.scenario,
-        port=body.port,
-        host=body.host,
-        tcp_port=body.tcp_port,
-        baud=body.baud,
-    )
+    try:
+        session = await manager.start(
+            device_id,
+            mode=body.mode,
+            scenario=body.scenario,
+            port=body.port,
+            host=body.host,
+            tcp_port=body.tcp_port,
+            baud=body.baud,
+        )
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "The adapter did not open") from exc
     return session.state()
 
 
 @app.post("/api/devices/{device_id}/telemetry/stop")
 async def api_telemetry_stop(device_id: int):
-    _device_or_404(device_id)
-    await manager.stop(device_id)
+    await _device_or_404_async(device_id)
+    try:
+        await manager.stop(device_id)
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "The adapter did not close") from exc
     return {"running": False}
 
 
@@ -557,7 +599,7 @@ def api_telemetry_state(device_id: int):
 
 @app.post("/api/devices/{device_id}/telemetry/scenario")
 async def api_scenario(device_id: int, body: ScenarioIn):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     if body.scenario not in SCENARIOS:
         raise HTTPException(status_code=400, detail="Unknown simulator scenario")
     try:
@@ -569,7 +611,7 @@ async def api_scenario(device_id: int, body: ScenarioIn):
 
 @app.post("/api/devices/{device_id}/telemetry/clear")
 async def api_clear(device_id: int):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     try:
         session = await manager.clear_faults(device_id)
     except RuntimeError as exc:
@@ -579,7 +621,7 @@ async def api_clear(device_id: int):
 
 @app.post("/api/devices/{device_id}/telemetry/snapshot")
 async def api_snapshot(device_id: int, trigger: str = "manual"):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     return await take_snapshot(device_id, trigger)
 
 
@@ -597,11 +639,12 @@ def api_sessions(device_id: int):
 
 @app.post("/api/devices/{device_id}/voice/transcribe")
 async def api_transcribe(device_id: int, file: UploadFile = File(...), play_local: bool = False):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     await bus.publish(device_id, {"type": "voice_state", "state": "transcribing", "device_id": device_id})
-    data = await file.read()
+    data = await _read_upload(file, settings.max_audio_bytes, "recording")
     suffix = Path(file.filename or "audio.webm").suffix or ".webm"
-    heard = transcribe_bytes(data, suffix)
+    # Whisper runs on the CPU: never call it on the event loop thread.
+    heard = await run_in_threadpool(transcribe_bytes, data, suffix)
     command = None
     if heard.get("transcript"):
         command = await handle_command(device_id, heard["transcript"], play_local=play_local)
@@ -612,7 +655,9 @@ async def api_transcribe(device_id: int, file: UploadFile = File(...), play_loca
 
 @app.post("/api/devices/{device_id}/voice/command")
 async def api_voice_command(device_id: int, body: VoiceText):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="Say or type a command first")
     return await handle_command(device_id, body.text, play_local=body.play_local)
 
 
@@ -770,7 +815,7 @@ def api_telemetry_events(device_id: int, limit: int = 100):
 
 @app.post("/api/devices/{device_id}/telemetry/replay")
 async def api_replay(device_id: int, body: ReplayIn):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     try:
         return await replay_session(device_id, body.session_id, body.speed_multiplier)
     except ValueError as exc:
@@ -785,7 +830,7 @@ def api_replay_status(device_id: int):
 
 @app.post("/api/devices/{device_id}/telemetry/replay/control")
 async def api_replay_control(device_id: int, body: ReplayControlIn):
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     if body.action not in {"pause", "resume", "stop", "seek"}:
         raise HTTPException(status_code=400, detail="action must be pause, resume, stop, or seek")
     return await replay_control(device_id, body.action, body.position)
@@ -810,16 +855,19 @@ async def api_sim_scenario(body: SimScenarioIn):
         raise HTTPException(status_code=400, detail="Unknown simulator scenario")
     device_id = body.device_id
     if device_id is None:
-        devices = db.list_devices()
+        devices = await run_in_threadpool(db.list_devices)
         if len(devices) != 1:
             raise HTTPException(status_code=400, detail="device_id is required when the library does not hold exactly one device")
         device_id = devices[0]["id"]
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     session = manager.get(device_id)
-    if session is None or session.mode != "simulator":
-        session = await manager.start(device_id, mode="simulator", scenario=body.scenario)
-    else:
-        session = await manager.set_scenario(device_id, body.scenario)
+    try:
+        if session is None or session.mode != "simulator":
+            session = await manager.start(device_id, mode="simulator", scenario=body.scenario)
+        else:
+            session = await manager.set_scenario(device_id, body.scenario)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc) or "The simulator did not start") from exc
     return {"device_id": device_id, "scenario": body.scenario, "state": session.state()}
 
 
@@ -911,7 +959,10 @@ def api_reindex_device(device_id: int):
 def api_reindex_manual(manual_id: int):
     if not db.get_manual(manual_id):
         raise HTTPException(status_code=404, detail="Manual not found")
-    return reindex_manual(manual_id)
+    try:
+        return reindex_manual(manual_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------- maintenance ledger ----
@@ -956,22 +1007,30 @@ def api_maintenance_delete(entry_id: int):
 @app.post("/api/devices/{device_id}/maintenance/{entry_id}/photo")
 async def api_maintenance_photo(device_id: int, entry_id: int, file: UploadFile = File(...)):
     """Stores a phone photo against one ledger entry (under-the-hood capture)."""
-    _device_or_404(device_id)
-    entry = db.get_maintenance_entry(entry_id)
+    await _device_or_404_async(device_id)
+    entry = await run_in_threadpool(db.get_maintenance_entry, entry_id)
     if entry is None or int(entry["device_id"]) != int(device_id):
         raise HTTPException(status_code=404, detail="Maintenance entry not found")
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="The photo was empty")
-    path = save_maintenance_photo(device_id, file.filename or "photo.jpg", data)
-    return db.update_maintenance_entry(entry_id, {"photo_path": path})
+    data = await _read_upload(file, settings.max_photo_bytes, "photo")
+    try:
+        path = await run_in_threadpool(save_maintenance_photo, device_id, file.filename or "photo.jpg", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await run_in_threadpool(db.update_maintenance_entry, entry_id, {"photo_path": path})
+
+
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"}
 
 
 @app.get("/api/devices/{device_id}/photos/{filename}")
 def api_photo(device_id: int, filename: str):
     _device_or_404(device_id)
-    path = settings.data_dir / "photos" / str(device_id) / Path(filename).name
-    if not path.exists():
+    safe = Path(filename).name
+    if Path(safe).suffix.lower() not in PHOTO_SUFFIXES:
+        raise HTTPException(status_code=404, detail="Photo not found")
+    folder = (settings.data_dir / "photos" / str(device_id)).resolve()
+    path = (folder / safe).resolve()
+    if path.parent != folder or not path.is_file():
         raise HTTPException(status_code=404, detail="Photo not found")
     return FileResponse(path)
 
@@ -1068,11 +1127,11 @@ def api_llm_health():
 @app.post("/api/devices/{device_id}/ask-tools")
 async def api_ask_tools(device_id: int, body: QueryIn):
     """Streaming answer with real tool calls (PIDs, DTCs, specs, manual, 3D)."""
-    _device_or_404(device_id)
+    await _device_or_404_async(device_id)
     question = body.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question is required")
-    chunks = search_manual(device_id, question, limit=4)
+    chunks = await run_in_threadpool(search_manual, device_id, question, 4)
     context = "\n".join(f"page {hit['page_num']} ({hit['section_heading']}): {hit['snippet']}" for hit in chunks)
     return await answer_with_tools(device_id, question, context)
 
@@ -1119,7 +1178,9 @@ async def ws_garage(websocket: WebSocket, device_id: int):
         pump_task.cancel()
         try:
             await pump_task
-        except (asyncio.CancelledError, Exception):
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001 -- the pump is cancelled at this point
             pass
         bus.unregister(device_id, slot)
 

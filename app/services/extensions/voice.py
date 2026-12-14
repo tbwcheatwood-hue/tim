@@ -265,43 +265,47 @@ def transcribe_bytes(data: bytes, suffix: str = ".wav") -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{uuid.uuid4().hex}{suffix}"
     path.write_bytes(data)
-    if suffix.lower() not in {".wav", ".wave"} and not importable("av"):
-        from app.services.features import probe
+    try:
+        if suffix.lower() not in {".wav", ".wave"} and not importable("av"):
+            from app.services.features import probe
 
-        if not probe()["ffmpeg"]:
+            if not probe()["ffmpeg"]:
+                return {
+                    "ok": False,
+                    "degraded": True,
+                    "engine": "faster-whisper",
+                    "transcript": "",
+                    "detail": "ffmpeg is not installed, so this audio container cannot be decoded. Type the command or send WAV.",
+                }
+        try:
+            from faster_whisper import WhisperModel
+
+            device = "cpu"
+            compute = "int8"
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    device = "cuda"
+                    compute = "float16"
+            except Exception:
+                device = "cpu"
+                compute = "int8"
+            model = WhisperModel(whisper_model_name(), device=device, compute_type=compute, local_files_only=True)
+            segments, _info = model.transcribe(str(path), language="en", vad_filter=True)
+            text = " ".join(segment.text.strip() for segment in segments).strip()
+            return {"ok": True, "degraded": False, "engine": "faster-whisper", "transcript": text, "detail": None, "device": device}
+        except Exception as exc:
             return {
                 "ok": False,
                 "degraded": True,
                 "engine": "faster-whisper",
                 "transcript": "",
-                "detail": "ffmpeg is not installed, so this audio container cannot be decoded. Type the command or send WAV.",
+                "detail": f"Local speech model is unavailable ({exc.__class__.__name__}). Type a command instead.",
             }
-    try:
-        from faster_whisper import WhisperModel
-
-        device = "cpu"
-        compute = "int8"
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                device = "cuda"
-                compute = "float16"
-        except Exception:
-            device = "cpu"
-            compute = "int8"
-        model = WhisperModel(whisper_model_name(), device=device, compute_type=compute, local_files_only=True)
-        segments, _info = model.transcribe(str(path), language="en", vad_filter=True)
-        text = " ".join(segment.text.strip() for segment in segments).strip()
-        return {"ok": True, "degraded": False, "engine": "faster-whisper", "transcript": text, "detail": None, "device": device}
-    except Exception as exc:
-        return {
-            "ok": False,
-            "degraded": True,
-            "engine": "faster-whisper",
-            "transcript": "",
-            "detail": f"Local speech model is unavailable ({exc.__class__.__name__}). Type a command instead.",
-        }
+    finally:
+        # The clip is transient: without this the inbox grew by one file per utterance.
+        path.unlink(missing_ok=True)
 
 
 def _answer_part(device_id: int, question: str, mesh: str, spec_query: str) -> tuple[str, int | None, str]:
@@ -456,18 +460,26 @@ async def handle_command(device_id: int, text: str, play_local: bool = False) ->
                 response = "That demo scenario is not available."
             else:
                 session = manager.get(device_id)
-                if session is None or session.mode != "simulator":
-                    await manager.start(device_id, mode="simulator", scenario=scenario)
+                try:
+                    if session is None or session.mode != "simulator":
+                        await manager.start(device_id, mode="simulator", scenario=scenario)
+                    else:
+                        await manager.set_scenario(device_id, scenario)
+                except RuntimeError as exc:
+                    response = str(exc) + "."
                 else:
-                    await manager.set_scenario(device_id, scenario)
-                response = f"Demo scenario {scenario.replace('_', ' ')} is running."
+                    response = f"Demo scenario {scenario.replace('_', ' ')} is running."
         elif command == "clear":
             session = manager.get(device_id)
             if session is None:
                 response = "Telemetry is not running, so there is nothing to clear."
             else:
-                await manager.clear_faults(device_id)
-                response = "Faults cleared in the live session."
+                try:
+                    await manager.clear_faults(device_id)
+                except RuntimeError as exc:
+                    response = str(exc) + "."
+                else:
+                    response = "Faults cleared in the live session."
         elif command == "record_start":
             from app.services.extensions.obd import start_recording
 
@@ -602,7 +614,16 @@ def start_host_listener(device_id: int) -> dict:
 
 
 def stop_host_listener() -> dict:
+    global _host_thread
     _host_stop.set()
+    thread = _host_thread
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+        # The microphone block is about 80 ms long: wait for it so a restart
+        # never runs two input streams at once and shutdown leaves no reader.
+        thread.join(timeout=1.0)
+    with _host_lock:
+        if _host_thread is not None and not _host_thread.is_alive():
+            _host_thread = None
     _set_status({
         "running": False,
         "degraded": False,
@@ -760,6 +781,7 @@ def _host_loop(device_id: int) -> None:
                 path = inbox / f"host-{uuid.uuid4().hex}.wav"
                 _write_pcm_wav(path, np.concatenate(utterance), rate)
                 heard = transcribe_bytes(path.read_bytes(), ".wav")
+                path.unlink(missing_ok=True)
                 transcript = (heard.get("transcript") or "").strip()
                 if transcript:
                     _caption(device_id, transcript, final=True)

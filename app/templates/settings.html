@@ -39,6 +39,7 @@
     <input name="obd_host" placeholder="Wi-Fi ELM host" value="{{ settings.get('obd_host', '') }}">
     <input name="obd_tcp_port" placeholder="TCP port" value="{{ settings.get('obd_tcp_port', '35000') }}">
     <button class="tactile olive" type="submit">Save</button>
+    <p id="settings-status" class="muted" role="status"></p>
   </form>
   <div class="row">
     <button id="check-endpoints" class="tactile" type="button">Check endpoints</button>
@@ -52,6 +53,12 @@
   </ul>
 </main>
 <script>
+  const status = document.getElementById("settings-status");
+
+  function showStatus(text) {
+    if (status) status.textContent = text;
+  }
+
   document.getElementById("settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -59,30 +66,47 @@
     for (const element of form.elements) {
       if (element.name) payload[element.name] = element.value;
     }
-    const response = await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (response.ok) form.insertAdjacentHTML("beforeend", "<p class='muted'>Saved.</p>");
+    showStatus("Saving...");
+    try {
+      const response = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      showStatus(response.ok ? "Saved." : "The settings were rejected. Check the endpoint JSON and the numbers.");
+    } catch (error) {
+      showStatus("The settings could not be saved. Is T.I.M. still running?");
+    }
   });
+
   document.getElementById("check-endpoints").addEventListener("click", async () => {
     const list = document.getElementById("llm-health");
-    list.innerHTML = "<li>Probing...</li>";
-    const response = await fetch("/api/llm/health", { method: "POST" });
-    list.innerHTML = "";
-    if (!response.ok) {
-      list.innerHTML = "<li>Health probe failed.</li>";
+    const message = (text) => {
+      const item = document.createElement("li");
+      item.textContent = text;
+      list.replaceChildren(item);
+    };
+    list.replaceChildren();
+    message("Probing...");
+    let data = null;
+    try {
+      const response = await fetch("/api/llm/health", { method: "POST" });
+      data = response.ok ? await response.json() : null;
+    } catch (error) {
+      data = null;
+    }
+    const rows = (data && data.endpoints) || [];
+    if (!rows.length) {
+      message(data ? "No endpoint is configured yet." : "Health probe failed.");
       return;
     }
-    const data = await response.json();
-    (data.endpoints || []).forEach((row) => {
+    list.replaceChildren();
+    rows.forEach((row) => {
       const item = document.createElement("li");
       const latency = row.latency_ms == null ? "-" : `${row.latency_ms} ms`;
       item.textContent = `${row.ok ? "OK" : "DOWN"} ${row.name} (${row.kind}) ${row.base_url} ${latency} ${row.detail || ""}`;
       list.append(item);
     });
-    if (!(data.endpoints || []).length) list.innerHTML = "<li>No endpoint is configured yet.</li>";
   });
 </script>
 {% endblock %}

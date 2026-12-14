@@ -290,10 +290,12 @@ class OBDSession:
         self.host = host
         self.tcp_port = tcp_port
         self.baud = baud
-        self.hz = hz
-        self.interval = 1.0 / hz
-        self.ring = RingBuffer(hz=hz, seconds=settings.ring_seconds)
-        self.sim = DrivewaySimulator(scenario if scenario in SCENARIOS else "healthy_idle", hz=hz)
+        # tick() divides by the poll rate: a zero or negative TIM_OBD_HZ from the
+        # environment must not reach the interval or the simulator.
+        self.hz = float(hz) if float(hz or 0) > 0 else 8.0
+        self.interval = 1.0 / self.hz
+        self.ring = RingBuffer(hz=self.hz, seconds=settings.ring_seconds)
+        self.sim = DrivewaySimulator(scenario if scenario in SCENARIOS else "healthy_idle", hz=self.hz)
         self.adapter = None
         self.adapter_kind = None
         self.running = False
@@ -358,7 +360,7 @@ class OBDSession:
         self.connected = True
 
     async def read_sample(self) -> dict:
-        if self.mode == "simulator" or self.adapter is None and self.mode == "simulator":
+        if self.mode == "simulator":
             self.connected = True
             return self.sim.tick()
         if self.adapter is None:
@@ -425,7 +427,10 @@ class OBDSession:
         self.ring.append(sample)
         self._ticks += 1
         self._link_ticks += 1
-        observe(self.device_id, sample)
+        try:
+            observe(self.device_id, sample)
+        except Exception as exc:  # noqa: BLE001 -- a recorder failure must not stop polling
+            self.last_error = f"recorder: {exc}"
         await bus.publish(
             self.device_id,
             {"type": "telemetry_tick", "device_id": self.device_id, "session_id": self.session_id, **sample},
@@ -443,7 +448,12 @@ class OBDSession:
                         "pids": sample["pids"],
                     },
                 )
-                await bus.publish(self.device_id, scene_for_dtcs(sample["dtcs"], sample["pids"]))
+                try:
+                    scene = scene_for_dtcs(sample["dtcs"], sample["pids"])
+                except Exception as exc:  # noqa: BLE001 -- an unknown code must not stop polling
+                    self.last_error = str(exc)
+                else:
+                    await bus.publish(self.device_id, scene)
             else:
                 await bus.publish(
                     self.device_id,
@@ -493,7 +503,13 @@ class OBDSession:
     async def loop(self) -> None:
         while self.running:
             started = time.perf_counter()
-            ok = await self.push_sample()
+            try:
+                ok = await self.push_sample()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- one bad tick must not end the loop
+                self.last_error = str(exc)
+                ok = False
             if not ok and self.mode != "simulator":
                 await self.reconnect()
                 continue
@@ -521,6 +537,7 @@ class OBDSession:
         from app import db
 
         self.running = False
+        self.connected = False
         task = self.task
         self.task = None
         if task is not None:
@@ -576,8 +593,13 @@ def _publish_nowait(device_id: int, payload: dict) -> None:
     except RuntimeError:
         loop = None
     if loop is not None:
-        loop.create_task(coro)
-        return
+        try:
+            loop.create_task(coro)
+            return
+        except RuntimeError:
+            # The loop closed between the check and the call (shutdown).
+            coro.close()
+            return
     runtime.schedule(coro)
 
 
@@ -697,7 +719,10 @@ class TelemetryRecorder:
                 self._buffer.append((ts, str(pid), float(value)))
             except (TypeError, ValueError):
                 continue
-        self._track_dtcs(sample, ts, pids)
+        try:
+            self._track_dtcs(sample, ts, pids)
+        except Exception as exc:  # noqa: BLE001 -- a DB error must not stop the poller
+            self.error = str(exc)
         if (
             len(self._buffer) >= settings.record_sample_batch
             or (ts - self._last_flush) >= settings.record_flush_seconds
@@ -887,6 +912,13 @@ async def _replay_loop(controller: ReplayController) -> None:
     finally:
         controller.finished = True
         controller.active = False
+        # The replay owned the live picture: hand the room back so a late joiner
+        # does not inherit "source_mode: replay" with nothing playing.
+        try:
+            bus.set_state(device_id, "source_mode", None)
+            await bus.publish_state(device_id)
+        except Exception:  # noqa: BLE001 -- shutdown must not fail here
+            pass
 
 
 def replay_status(device_id: int | None = None) -> dict:
@@ -929,6 +961,9 @@ async def replay_session(device_id: int, session_id: int, speed_multiplier: floa
     if not db.count_telemetry_samples(session_id):
         raise ValueError("That session has no recorded samples")
     await replay_control(device_id, "stop")
+    # Live polling and replay both publish telemetry_tick: two streams on one
+    # bus would interleave into nonsense. The replay owns the room until it stops.
+    await manager.stop(device_id)
     controller = ReplayController()
     controller.device_id = int(device_id)
     controller.session_id = int(session_id)
@@ -950,6 +985,13 @@ async def replay_control(device_id: int, action: str, position: float | None = N
             "detail": "No replay is running",
         }
     action = (action or "").strip().lower()
+    if action in {"pause", "resume"} and controller.finished:
+        return {
+            "active": False,
+            "device_id": int(device_id),
+            "action": action,
+            "detail": "That replay has finished",
+        }
     if action == "pause":
         controller.paused = True
     elif action == "resume":
@@ -1004,8 +1046,10 @@ async def _cancel_task(controller: ReplayController) -> None:
         task.cancel()
         try:
             await task
-        except (asyncio.CancelledError, Exception):
+        except asyncio.CancelledError:
             pass
+        except Exception as exc:  # noqa: BLE001 -- reported through replay_status
+            controller.error = str(exc)
 
 
 async def wait_for_replay(device_id: int, timeout: float = 10.0) -> dict:
@@ -1028,6 +1072,8 @@ class OBDManager:
 
     async def start(self, device_id: int, mode: str = "simulator", scenario: str = "healthy_idle", port: str | None = None, host: str | None = None, tcp_port: int = 35000, baud: int = 38400) -> OBDSession:
         await self.stop(device_id)
+        # A live poll and a replay cannot share the room.
+        await replay_control(device_id, "stop")
         if scenario not in SCENARIOS:
             raise ValueError(f"Unknown scenario: {scenario}")
         session = OBDSession(device_id, mode, scenario, port, host, tcp_port, baud, settings.poll_hz)
@@ -1041,6 +1087,8 @@ class OBDManager:
             await session.stop()
 
     async def set_scenario(self, device_id: int, scenario: str) -> OBDSession:
+        if replay_status(device_id).get("active"):
+            raise RuntimeError("Stop the replay before injecting a fault")
         session = self.get(device_id)
         if session is None or session.mode != "simulator":
             raise RuntimeError("Start the driveway simulator before injecting a fault")
@@ -1050,6 +1098,8 @@ class OBDManager:
         return session
 
     async def clear_faults(self, device_id: int) -> OBDSession:
+        if replay_status(device_id).get("active"):
+            raise RuntimeError("Stop the replay before clearing faults")
         session = self.get(device_id)
         if session is None:
             raise RuntimeError("No telemetry session is running")
@@ -1073,6 +1123,11 @@ class OBDManager:
                 controller.task.cancel()
         _replays.clear()
         recorder.stop()
+        # The host microphone thread is a daemon reader: stop it so shutdown
+        # leaves no open input stream behind.
+        from app.services.extensions.voice import stop_host_listener
+
+        stop_host_listener()
 
 
 def _clear_codes(adapter) -> None:

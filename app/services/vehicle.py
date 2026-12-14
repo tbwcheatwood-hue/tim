@@ -108,9 +108,22 @@ def profile_text(vehicle: dict | None, device: dict | None = None) -> str:
 # ------------------------------------------------------------- ledger ----
 
 
+_PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"}
+
+
 def save_maintenance_photo(device_id: int, filename: str, data: bytes) -> str:
-    """Stores a repair photo under the data directory and returns its relative path."""
+    """Stores a repair photo under the data directory and returns its relative path.
+
+    Only image suffixes are accepted. The app serves this file back on its own
+    origin, so a stored .svg or .html would run script inside the shop floor.
+    """
     suffix = Path(filename or "").suffix.lower() or ".jpg"
+    if suffix not in _PHOTO_SUFFIXES:
+        raise ValueError("Attach a JPG, PNG, WebP, GIF or HEIC photo.")
+    if not data:
+        raise ValueError("The photo was empty.")
+    if len(data) > settings.max_photo_bytes:
+        raise ValueError("That photo is larger than the upload limit.")
     folder = settings.data_dir / "photos" / str(int(device_id))
     folder.mkdir(parents=True, exist_ok=True)
     name = f"{uuid.uuid4().hex}{suffix}"

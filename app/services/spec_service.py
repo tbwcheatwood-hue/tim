@@ -48,10 +48,14 @@ def extract_spec_candidates(text: str, page: int | None = None) -> list[dict]:
 def store_candidates(device_id: int, manual_id: int | None, candidates: list[dict], verified: int = 0) -> int:
     count = 0
     for spec in candidates:
+        name = (spec.get("name") or "").strip()
+        value = spec.get("value")
+        if not name or value is None or value == "":
+            continue
         db.upsert_spec(
             device_id,
-            spec["name"],
-            spec["value"],
+            name,
+            value,
             spec.get("unit"),
             spec.get("source_page"),
             manual_id,

@@ -9,6 +9,7 @@ studio never blocks a diagnosis.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any, AsyncIterator
 
@@ -18,6 +19,7 @@ from app.config import settings
 
 _RETRY_DELAYS = (0.15, 0.4)
 _health: dict[str, Any] = {"probed_at": None, "endpoints": []}
+_health_lock = threading.Lock()
 
 
 def _stored() -> dict[str, str]:
@@ -100,20 +102,26 @@ def _health_probe(target: dict, timeout: float) -> dict:
 def probe_health(timeout: float = 0.5) -> list[dict]:
     """Probes every configured endpoint and caches the result for the UI."""
     rows = [_health_probe(target, timeout) for target in endpoints()]
-    _health["endpoints"] = rows
-    _health["probed_at"] = time.time()
+    with _health_lock:
+        _health["endpoints"] = rows
+        _health["probed_at"] = time.time()
     return rows
 
 
 def last_health() -> dict:
-    return dict(_health)
+    with _health_lock:
+        return {
+            "probed_at": _health["probed_at"],
+            "endpoints": [dict(row) for row in _health["endpoints"]],
+        }
 
 
 def healthy_endpoints(max_age: float = 60.0) -> list[dict]:
     """Configured endpoints, with recently probed dead ones pushed to the back."""
     configured = endpoints()
-    cached = _health.get("endpoints") or []
-    probed_at = _health.get("probed_at")
+    with _health_lock:
+        cached = [dict(row) for row in (_health.get("endpoints") or [])]
+        probed_at = _health.get("probed_at")
     if not cached or probed_at is None or (time.time() - probed_at) > max_age:
         return configured
     ok_names = {row["name"] for row in cached if row["ok"]}
@@ -130,8 +138,23 @@ def _ollama_model(base: str, timeout: float) -> str:
                 models = tags.json().get("models") or []
                 if models:
                     return models[0].get("name") or "llama3.2"
-    except Exception:
-        pass
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        # No tag list means no preferred name; /api/generate still names one.
+        return "llama3.2"
+    return "llama3.2"
+
+
+async def _ollama_model_async(base: str, timeout: float) -> str:
+    """Async twin of ``_ollama_model``: the streaming path must not block."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            tags = await client.get(f"{base}/api/tags")
+            if tags.status_code == 200:
+                models = tags.json().get("models") or []
+                if models:
+                    return models[0].get("name") or "llama3.2"
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        return "llama3.2"
     return "llama3.2"
 
 
@@ -251,7 +274,7 @@ async def _stream_openai(
 async def _stream_ollama(
     target: dict, messages: list[dict], tools: list[dict] | None, timeout: float
 ) -> AsyncIterator[dict]:
-    model = _ollama_model(target["base_url"], timeout)
+    model = await _ollama_model_async(target["base_url"], timeout)
     payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
     if tools:
         payload["tools"] = tools

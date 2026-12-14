@@ -57,7 +57,6 @@ CREATE TABLE IF NOT EXISTS manual_pages (
     body_text TEXT NOT NULL DEFAULT '',
     UNIQUE(manual_id, page_num)
 );
-CREATE INDEX IF NOT EXISTS idx_manual_pages_vehicle ON manual_pages(vehicle_id);
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -106,7 +105,6 @@ CREATE TABLE IF NOT EXISTS maintenance_logs (
     photo_path TEXT,
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_maintenance_device ON maintenance_logs(device_id);
 CREATE TABLE IF NOT EXISTS telemetry_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -124,7 +122,6 @@ CREATE TABLE IF NOT EXISTS telemetry_samples (
     value REAL,
     unit TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_telemetry_samples_session ON telemetry_samples(session_id, ts);
 CREATE TABLE IF NOT EXISTS dtc_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER REFERENCES telemetry_sessions(id) ON DELETE CASCADE,
@@ -134,7 +131,6 @@ CREATE TABLE IF NOT EXISTS dtc_events (
     freeze_frame_json TEXT NOT NULL DEFAULT '{}',
     ts REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_dtc_events_vehicle ON dtc_events(vehicle_id, ts);
 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,
@@ -183,7 +179,6 @@ CREATE TABLE IF NOT EXISTS vehicle_specs (
     created_at TEXT NOT NULL,
     UNIQUE(vehicle_id, category, spec_key)
 );
-CREATE INDEX IF NOT EXISTS idx_vehicle_specs_vehicle ON vehicle_specs(vehicle_id);
 CREATE TABLE IF NOT EXISTS service_intervals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     vehicle_id INTEGER NOT NULL,
@@ -210,6 +205,24 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+"""
+
+# Indexes are a separate script because some of them sit on columns that an
+# older database only gains in _migrate(); building them before the column
+# exists would abort the whole start-up. init_db() runs this on every launch, so
+# a live installation picks the new indexes up without a rebuild.
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_manual_pages_vehicle ON manual_pages(vehicle_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_device ON maintenance_logs(device_id);
+CREATE INDEX IF NOT EXISTS idx_telemetry_samples_session ON telemetry_samples(session_id, ts);
+CREATE INDEX IF NOT EXISTS idx_dtc_events_vehicle ON dtc_events(vehicle_id, ts);
+CREATE INDEX IF NOT EXISTS idx_vehicle_specs_vehicle ON vehicle_specs(vehicle_id);
+CREATE INDEX IF NOT EXISTS idx_telemetry_sessions_device ON telemetry_sessions(device_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_device ON chunks(device_id, manual_id);
+CREATE INDEX IF NOT EXISTS idx_voice_log_device ON voice_audit_log(device_id, id);
+CREATE INDEX IF NOT EXISTS idx_dtc_events_session ON dtc_events(session_id);
+CREATE INDEX IF NOT EXISTS idx_snapshots_device ON telemetry_snapshots(device_id);
+CREATE INDEX IF NOT EXISTS idx_manual_pins_vehicle ON manual_pins(vehicle_id);
 """
 
 FTS_SCHEMA = """
@@ -258,6 +271,17 @@ _fts_state: dict[str, bool] = {}
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json_field(raw: str | None, fallback):
+    """Reads one JSON column. A damaged row returns ``fallback``, never a 500."""
+    try:
+        value = json.loads(raw) if raw else fallback
+    except (TypeError, ValueError):
+        return fallback
+    if value is None:
+        return fallback
+    return value if isinstance(value, type(fallback)) else fallback
 
 
 def _connect() -> sqlite3.Connection:
@@ -312,6 +336,7 @@ def init_db() -> None:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.commit()
             _migrate(conn)
+            conn.executescript(INDEXES)
             conn.commit()
         finally:
             conn.close()
@@ -495,7 +520,7 @@ def get_vehicle(device_id: int) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    row["profile"] = json.loads(row.pop("profile_json") or "{}")
+    row["profile"] = _json_field(row.pop("profile_json"), {})
     return row
 
 
@@ -510,6 +535,11 @@ def add_manual(device_id: int, filename: str, stored_name: str, page_count: int 
 
 def update_manual_pages(manual_id: int, page_count: int) -> None:
     _run("UPDATE manuals SET page_count = ? WHERE id = ?", (page_count, manual_id))
+
+
+def delete_manual(manual_id: int) -> None:
+    """Removes one manual row; the cascade clears its pages and FTS entries."""
+    _run("DELETE FROM manuals WHERE id = ?", (manual_id,))
 
 
 def list_manuals(device_id: int) -> list[dict]:
@@ -906,7 +936,7 @@ def get_maintenance_entry(entry_id: int) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    row["parts"] = json.loads(row.pop("parts_json") or "[]")
+    row["parts"] = _json_field(row.pop("parts_json"), [])
     return row
 
 
@@ -947,7 +977,7 @@ def list_maintenance_entries(device_id: int, mesh_name: str | None = None) -> li
     else:
         rows = _rows("SELECT * FROM maintenance_logs WHERE device_id = ? ORDER BY id DESC", (device_id,))
     for row in rows:
-        row["parts"] = json.loads(row.pop("parts_json") or "[]")
+        row["parts"] = _json_field(row.pop("parts_json"), [])
     return rows
 
 
@@ -977,14 +1007,14 @@ def get_session(session_id: int) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    row["summary"] = json.loads(row.pop("summary_json") or "{}")
+    row["summary"] = _json_field(row.pop("summary_json"), {})
     return row
 
 
 def list_sessions(device_id: int) -> list[dict]:
     rows = _rows("SELECT * FROM telemetry_sessions WHERE device_id = ? ORDER BY id DESC", (device_id,))
     for row in rows:
-        row["summary"] = json.loads(row.pop("summary_json") or "{}")
+        row["summary"] = _json_field(row.pop("summary_json"), {})
     return rows
 
 
@@ -1004,7 +1034,7 @@ def list_recordings(device_id: int) -> list[dict]:
         (device_id,),
     )
     for row in rows:
-        row["summary"] = json.loads(row.pop("summary_json") or "{}")
+        row["summary"] = _json_field(row.pop("summary_json"), {})
         if row.get("first_ts") is not None and row.get("last_ts") is not None:
             row["duration_s"] = round(float(row["last_ts"]) - float(row["first_ts"]), 2)
     return rows
@@ -1065,14 +1095,14 @@ def list_dtc_events(vehicle_id: int, limit: int = 100) -> list[dict]:
         (vehicle_id, max(1, limit)),
     )
     for row in rows:
-        row["freeze_frame"] = json.loads(row.pop("freeze_frame_json") or "{}")
+        row["freeze_frame"] = _json_field(row.pop("freeze_frame_json"), {})
     return rows
 
 
 def dtc_events_for_session(session_id: int) -> list[dict]:
     rows = _rows("SELECT * FROM dtc_events WHERE session_id = ? ORDER BY ts, id", (session_id,))
     for row in rows:
-        row["freeze_frame"] = json.loads(row.pop("freeze_frame_json") or "{}")
+        row["freeze_frame"] = _json_field(row.pop("freeze_frame_json"), {})
     return rows
 
 
@@ -1085,7 +1115,7 @@ def latest_dtc_events(vehicle_id: int) -> list[dict]:
         (vehicle_id,),
     )
     for row in rows:
-        row["freeze_frame"] = json.loads(row.pop("freeze_frame_json") or "{}")
+        row["freeze_frame"] = _json_field(row.pop("freeze_frame_json"), {})
     return rows
 
 
@@ -1108,8 +1138,8 @@ def add_snapshot(
 def list_snapshots(device_id: int) -> list[dict]:
     rows = _rows("SELECT * FROM telemetry_snapshots WHERE device_id = ? ORDER BY id DESC", (device_id,))
     for row in rows:
-        row["dtcs"] = json.loads(row["dtcs_json"])
-        row["pids_ring"] = json.loads(row["pids_ring_json"])
+        row["dtcs"] = _json_field(row["dtcs_json"], [])
+        row["pids_ring"] = _json_field(row["pids_ring_json"], [])
     return rows
 
 
@@ -1156,7 +1186,7 @@ def list_hotspots(device_id: int, model_id: str | None = None) -> list[dict]:
     else:
         rows = _rows("SELECT * FROM part_hotspots WHERE device_id = ? ORDER BY model_id, mesh_name", (device_id,))
     for row in rows:
-        row["dtc_codes"] = json.loads(row.pop("dtc_codes_json") or "[]")
+        row["dtc_codes"] = _json_field(row.pop("dtc_codes_json"), [])
     return rows
 
 
@@ -1168,7 +1198,7 @@ def get_hotspot(device_id: int, model_id: str, mesh_name: str) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    row["dtc_codes"] = json.loads(row.pop("dtc_codes_json") or "[]")
+    row["dtc_codes"] = _json_field(row.pop("dtc_codes_json"), [])
     return row
 
 
@@ -1192,7 +1222,7 @@ def add_voice_log(device_id: int | None, transcript: str, intent_type: str, acti
 def list_voice_log(device_id: int) -> list[dict]:
     rows = _rows("SELECT * FROM voice_audit_log WHERE device_id = ? ORDER BY id DESC LIMIT 50", (device_id,))
     for row in rows:
-        row["action"] = json.loads(row.pop("action_json") or "{}")
+        row["action"] = _json_field(row.pop("action_json"), {})
     return rows
 
 
@@ -1201,7 +1231,7 @@ def get_voice_log(audit_id: int) -> dict | None:
     if not rows:
         return None
     row = rows[0]
-    row["action"] = json.loads(row.pop("action_json") or "{}")
+    row["action"] = _json_field(row.pop("action_json"), {})
     return row
 
 

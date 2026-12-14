@@ -34,13 +34,19 @@
     <input name="model" placeholder="Model">
     <input name="engine_code" placeholder="Engine code">
     <button class="tactile olive" type="submit">Create device</button>
+    <p id="create-status" class="muted" role="status"></p>
   </form>
 </main>
 <script>
   document.getElementById("load-demo").addEventListener("click", async () => {
-    const response = await fetch("/api/demo/seed", { method: "POST" });
-    const data = await response.json();
-    location.href = data.hud_path;
+    let data = null;
+    try {
+      const response = await fetch("/api/demo/seed", { method: "POST" });
+      data = response.ok ? await response.json() : null;
+    } catch (error) {
+      data = null;
+    }
+    location.href = (data && data.hud_path) || "/";
   });
   document.getElementById("create-device").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -53,13 +59,23 @@
       model: form.model.value || null,
       engine_code: form.engine_code.value || null,
     };
-    const response = await fetch("/api/devices", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const device = await response.json();
-    location.href = "/devices/" + device.id;
+    const status = document.getElementById("create-status");
+    let device = null;
+    try {
+      const response = await fetch("/api/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      device = response.ok ? await response.json() : null;
+    } catch (error) {
+      device = null;
+    }
+    if (!device || !device.id) {
+      if (status) status.textContent = "The device could not be created. Check that the name is filled in.";
+      return;
+    }
+    location.href = "/devices/" + encodeURIComponent(device.id);
   });
 </script>
 {% endblock %}

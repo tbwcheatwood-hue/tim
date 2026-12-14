@@ -187,7 +187,9 @@ class DrivewaySimulator:
         if scenario not in SCENARIOS:
             raise ValueError(f"Unknown scenario: {scenario}")
         self.scenario = scenario
-        self.hz = hz
+        # tick() divides by the rate, so a zero or negative TIM_OBD_HZ must not
+        # reach it.
+        self.hz = float(hz) if float(hz or 0) > 0 else 8.0
         self.t = 0.0
         self.dtcs_cleared = False
 

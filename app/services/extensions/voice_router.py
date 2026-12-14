@@ -44,7 +44,7 @@ PART_ALIASES: tuple[tuple[str, str, bool], ...] = (
 
 
 def match_part(fragment: str) -> tuple[str | None, bool]:
-    text = fragment.lower().strip(" ?.!")
+    text = (fragment or "").lower().strip(" ?.!")
     text = re.sub(r"^(the|a|an)\s+", "", text)
     for phrase, mesh, torque in PART_ALIASES:
         if re.search(rf"\b{re.escape(phrase)}\b", text):
@@ -156,7 +156,9 @@ def _lab3d(command: str, response: str, explode: float | None = None, part_id: s
 
 
 def route(text: str) -> dict:
-    raw = " ".join((text or "").split())
+    # Transcripts arrive from the browser, the microphone and the model: coerce
+    # anything non-string so an odd payload cannot raise inside the router.
+    raw = " ".join(str(text or "").split())
     lowered = raw.lower().strip()
     if not lowered:
         return {
