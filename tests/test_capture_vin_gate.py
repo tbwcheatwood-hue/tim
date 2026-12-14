@@ -131,6 +131,9 @@ def test_a_capture_replays_in_the_bay_without_becoming_a_recording(client):
     assert body["session_id"]
     # The throwaway session must not show up in the owner's recordings.
     assert client.get(f"/api/devices/{device}/telemetry/recordings").json()["recordings"] == []
+    # It copies the file's own samples, so the map must not count them twice.
+    map_doc = client.get(f"/api/devices/{device}/observed-map?days=0").json()
+    assert map_doc["sources"] == {"live": 0, "replay": 0, "import": len(CAPTURE["samples"])}
     client.post(f"/api/devices/{device}/telemetry/replay/control", json={"action": "stop"})
     # Deleting the capture takes its replay session with it.
     assert client.delete(f"/api/captures/{capture_id}").status_code == 200
@@ -171,6 +174,23 @@ def test_a_recording_can_be_deleted_and_a_capture_session_cannot(client):
     refused = client.delete(f"/api/devices/{device}/telemetry/recordings/{capture_session}")
     assert refused.status_code == 400
     client.post(f"/api/devices/{device}/telemetry/replay/control", json={"action": "stop"})
+
+
+def test_a_recording_that_is_still_running_cannot_be_deleted(client):
+    from app.services.extensions.obd import start_recording, stop_recording
+
+    device = _device(client, vin="JHLRD2840WC123456")
+    started = start_recording(device, "bench pull")
+    session_id = started["session_id"]
+    try:
+        # The recorder would keep writing into a row that no longer exists.
+        refused = client.delete(f"/api/devices/{device}/telemetry/recordings/{session_id}")
+        assert refused.status_code == 409
+        assert "still running" in refused.json()["detail"]
+        assert db.get_session(session_id) is not None
+    finally:
+        stop_recording()
+    assert client.delete(f"/api/devices/{device}/telemetry/recordings/{session_id}").status_code == 200
 
 
 def test_a_torque_spec_records_its_manual_edition(client):

@@ -79,6 +79,11 @@ def _rows_from_native(device_id: int, cutoff: datetime | None = None) -> tuple[l
     for session in db.device_sample_sessions(device_id):
         if not _after(session.get("started_at"), cutoff):
             continue
+        if session.get("source_mode") == "capture":
+            # A capture replay copies the file's own samples, which the import
+            # already puts in the "import" source. Counting them twice would
+            # make one drive look like two.
+            continue
         frames: dict[float, dict] = {}
         for row in db.session_samples(session["id"]):
             if row["value"] is None:

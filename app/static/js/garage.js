@@ -134,8 +134,10 @@ function carFacts(car) {
   } else if (Number(car.codes_not_read) > 0) {
     // A scan that read nothing must never read as a clean engine.
     facts.push([`codes not read (${plural(car.codes_not_read, "module")})`, "warn"]);
-  } else {
+  } else if (Number(car.codes_answered) > 0) {
     facts.push(["no codes reported", "muted"]);
+  } else {
+    facts.push(["no module answered", "warn"]);
   }
   return facts;
 }

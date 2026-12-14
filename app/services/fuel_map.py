@@ -395,8 +395,6 @@ def sources_for_map(map_id: int, analysis: dict) -> list[dict]:
     not evidence, so it is not listed.
     """
     logs = db.list_tune_logs(map_id)
-    if not logs:
-        return []
     spans: list[tuple[dict, int, int]] = []
     start = 0
     for log in logs:

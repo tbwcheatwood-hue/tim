@@ -326,13 +326,20 @@ def compare(device_id: int, capture_id: int, baseline_id: int) -> dict:
     }
 
 
+def redacted_payload(payload: dict) -> dict:
+    """A copy of a capture document with its VIN replaced. One rule, one place."""
+    document = json.loads(json.dumps(payload))
+    vehicle = dict(document.get("vehicle") or {})
+    vehicle["vin"] = "VIN redacted"
+    vehicle["vin_redacted"] = True
+    document["vehicle"] = vehicle
+    return document
+
+
 def export(capture_id: int) -> dict:
     row = db.get_capture(capture_id)
     if not row:
         raise KeyError("Capture not found")
-    payload = dict(row["payload"])
-    payload["vehicle"] = dict(payload["vehicle"])
-    payload["vehicle"]["vin"] = "VIN redacted"
-    payload["vehicle"]["vin_redacted"] = True
+    payload = redacted_payload(row["payload"])
     payload["exported_by"] = "T.I.M."
     return {"filename": f"capture-{capture_id}.json", "document": payload}

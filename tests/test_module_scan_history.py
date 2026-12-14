@@ -4,10 +4,10 @@ The module panel shows the newest scan, but the table keeps every scan. The
 history route lists them newest first with the counts and the codes each scan
 reported, so the owner can see whether a code is new or was there before.
 
-The route's own ``new_codes``/``gone_codes`` fields are named the wrong way
-round (``new_codes`` holds the codes a scan no longer reports). The panel does
-not trust them: it builds the difference from ``codes``. These tests cover the
-parts the route gets right: order, counts, codes, limit and a missing vehicle.
+Each scan also carries ``new_codes`` and ``gone_codes``: the difference against
+the older scan below it, which is the direction the panel shows. These tests
+cover the order, counts, codes, that difference, the limit and a missing
+vehicle.
 """
 
 from __future__ import annotations
@@ -61,10 +61,16 @@ def test_history_lists_scans_newest_first_with_counts_and_codes(client):
     assert newest["not_queried"] == 1
     assert newest["codes_reported"] == 1
     assert newest["codes"] == ["P0420"]
-    # The code list is the honest source for a difference in the panel.
     assert scans[1]["codes"] == ["P0301", "P0420"]
 
-    assert scans[1]["codes"] == ["P0301", "P0420"]
+    # Each scan is compared with the older scan below it.
+    assert scans[0]["new_codes"] == []
+    assert scans[0]["gone_codes"] == ["P0301"]
+    assert scans[1]["new_codes"] == ["P0420"]
+    assert scans[1]["gone_codes"] == []
+    # The oldest row has nothing below it to compare with.
+    assert scans[2]["new_codes"] == []
+    assert scans[2]["gone_codes"] == []
 
 
 def test_history_honours_the_limit_and_keeps_the_newest(client):
@@ -84,6 +90,25 @@ def test_history_keeps_a_scan_that_read_nothing_honest(client):
     scan = client.get(f"/api/devices/{device}/modules/scans").json()["scans"][0]
     assert scan["codes"] == []
     assert scan["not_queried"] == 1
+
+
+def test_a_scan_that_only_timed_out_is_not_a_clean_engine(client):
+    device = _device(client)
+    payload = _payload()
+    payload["modules"] = [
+        {"key": key, "name": key.upper(), "state": "timeout", "dtcs": {}}
+        for key in ("pcm", "abs", "srs")
+    ]
+    payload["summary"] = {
+        "modules": 3, "answered": 0, "refused": 0, "timeout": 3,
+        "not_queried": 0, "faults_reported": 0, "faults_unknown": 0,
+    }
+    db.add_module_scan(device, "generic-obd", payload)
+
+    car = client.get("/api/fleet").json()["cars"][0]
+    assert car["codes_reported"] == 0
+    assert car["codes_answered"] == 0
+    assert car["codes_not_read"] == 3
 
 
 def test_history_is_per_vehicle(client):

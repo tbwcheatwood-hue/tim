@@ -884,6 +884,9 @@ def api_recording_delete(device_id: int, session_id: int):
         raise HTTPException(status_code=404, detail="recording not found")
     if str(row.get("source_mode") or "") == "capture":
         raise HTTPException(status_code=400, detail="that session is a capture replay, not a recording")
+    if int(recording_status(device_id).get("session_id") or 0) == int(session_id):
+        # The recorder would keep writing into a row that no longer exists.
+        raise HTTPException(status_code=409, detail="that recording is still running, stop it first")
     db.delete_session(session_id)
     return {"ok": True, "deleted": {"id": session_id, "device_id": device_id}}
 
@@ -1704,7 +1707,9 @@ def api_map_draft(map_id: int):
     )
     revision = db.add_tune_revision(
         map_id, row["device_id"], draft["cells"], draft["decisions"], [],
-        {**analysis, "blocked_reason": analysis["blocked_reason"]}, ai_note,
+        # The draft's analysis carries the logs that informed it; the earlier
+        # one does not, and the revision must say where it came from.
+        draft["analysis"], ai_note,
         label=f"Draft {row['name']}",
     )
     return {"ok": True, "revision": _revision_payload(revision)}
@@ -1972,6 +1977,8 @@ def _scan_summary(scan: dict) -> dict:
         "created_at": scan["created_at"],
         "provider_id": scan["provider_id"],
         "answered": int(summary.get("answered") or 0),
+        "refused": int(summary.get("refused") or 0),
+        "timeout": int(summary.get("timeout") or 0),
         "not_queried": int(summary.get("not_queried") or 0),
         "codes_reported": int(summary.get("faults_reported") or 0),
         "codes": sorted(codes),
@@ -1998,10 +2005,13 @@ def api_storage():
 
 @app.get("/api/fleet")
 def api_fleet():
+    # Capture counts come from the storage report, which counts rows without
+    # parsing every payload just to show a number.
+    sizes = {row["device_id"]: row for row in db.storage_report()["devices"]}
     cars = []
     for device in db.list_devices():
         recordings = db.list_recordings(device["id"])
-        captures = db.list_captures(device["id"])
+        captures = int((sizes.get(device["id"]) or {}).get("captures") or 0)
         latest = db.latest_module_scan(device["id"])
         scan = _scan_summary(latest) if latest else None
         last = recordings[0] if recordings else None
@@ -2010,11 +2020,13 @@ def api_fleet():
             "name": device.get("nickname") or device.get("name"),
             "label": " ".join(str(part) for part in (device.get("year"), device.get("make"), device.get("model")) if part),
             "recordings": len(recordings),
-            "captures": len(captures),
+            "captures": captures,
             "last_recording": last.get("started_at") if last else None,
             "last_scan": scan["created_at"] if scan else None,
             "codes_reported": scan["codes_reported"] if scan else None,
-            "codes_not_read": scan["not_queried"] if scan else None,
+            "codes_answered": scan["answered"] if scan else None,
+            # A module that refused or timed out was not read either.
+            "codes_not_read": (scan["not_queried"] + scan["refused"] + scan["timeout"]) if scan else None,
         })
     return {"cars": cars}
 
@@ -2024,9 +2036,7 @@ def api_export_bundle(device_id: int):
     device = _device_or_404(device_id)
     captures = []
     for row in db.list_captures(device_id):
-        payload = json.loads(json.dumps(row["payload"]))
-        payload.setdefault("vehicle", {})["vin"] = "VIN redacted"
-        payload["vehicle"]["vin_redacted"] = True
+        payload = capture_import.redacted_payload(row["payload"])
         captures.append({
             "filename": row["filename"],
             "label": row.get("label") or "",

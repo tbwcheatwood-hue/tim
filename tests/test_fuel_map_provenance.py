@@ -99,6 +99,20 @@ def test_two_logs_are_both_named(client):
     assert sorted(source["filename"] for source in sources) == ["high-load.csv", "low-load.csv"]
 
 
+def test_the_draft_route_stores_the_logs_it_used(client):
+    """The stored revision must carry the sources, not just the local draft."""
+    device = client.post("/api/devices", json={"name": "1998 Honda CR-V"}).json()["id"]
+    map_row = make_map(client, device)
+    add_log(client, map_row["id"], fuel_log([(1200, 30), (2000, 40)]), "route-log.csv")
+
+    reply = client.post(f"/api/maps/{map_row['id']}/draft")
+    assert reply.status_code == 200, reply.text
+    revision_id = reply.json()["revision"]["id"]
+
+    stored = client.get(f"/api/revisions/{revision_id}").json()["revision"]
+    assert [source["filename"] for source in stored["analysis"]["sources"]] == ["route-log.csv"]
+
+
 def test_a_log_that_covers_no_cell_is_not_listed(client):
     """Rows below the map floor never reach a cell, so they are not evidence."""
     device = client.post("/api/devices", json={"name": "1998 Honda CR-V"}).json()["id"]
