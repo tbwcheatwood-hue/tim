@@ -308,6 +308,7 @@
   gap: 12px;
 }
 
+.bay-workspace .bay-graphs[hidden] { display: none; }
 .bay-workspace .bay-graphs.is-isolated {
   grid-template-columns: minmax(0, 1fr);
 }

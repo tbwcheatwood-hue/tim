@@ -119,7 +119,9 @@ def _session_source(device_id: int) -> dict:
 
 def classify_codes(source: dict) -> dict:
     """Splits the ECU's code lists and labels each one from the data alone."""
-    mil = bool(source.get("mil"))
+    raw_mil = source.get("mil")
+    # No session, or an adapter that does not report the lamp: unknown, not off.
+    mil = None if raw_mil is None else bool(raw_mil)
     confirmed_count = int(_num(source.get("confirmed_count")) or len((source.get("codes") or {}).get("stored") or []))
     raw = source.get("codes") or {}
     sections: dict[str, list[dict]] = {"stored": [], "pending": [], "permanent": []}
@@ -164,6 +166,8 @@ def classify_codes(source: dict) -> dict:
             f"The ECU has commanded the malfunction lamp on with {confirmed_count} confirmed "
             "code(s). Treat the stored list as active until the tests say otherwise."
         )
+    elif mil is None:
+        mil_note = "The ECU did not report the malfunction lamp state, so no code is called active."
     else:
         mil_note = "The malfunction lamp is reported off. Stored codes are history, not an active command."
     return {

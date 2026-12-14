@@ -1,7 +1,7 @@
 /**
  * Telemetry and Interface Module (T.I.M.) — shop-floor HUD controller.
  *
- * One module drives the 3D lab, the multi-PID oscilloscope, the garage HUD,
+ * One module drives the 3D lab, the garage HUD,
  * the manual dock, the ledger/spec/interval/diagnostic/recording panels and
  * the multi-client sync. Everything is vanilla: no framework, no CDN.
  */
@@ -71,7 +71,7 @@ const state = {
   recording: { recording: false, session_id: null, samples: 0 },
   voice: "idle",
   tree: null,
-  tab: "scope",
+  tab: "maintenance",
   manuals: [],
   hotspots: [],
   ledgerEditing: null,
@@ -85,118 +85,10 @@ const state = {
   reconnectDelay: 800,
 };
 
-// ------------------------------------------------------------- oscilloscope ----
-
-const SCOPE_CAPACITY = 400; // per channel: 6 x 400 = 2400 retained samples
-
-const CHANNELS = [
-  { key: "rpm", label: "RPM", color: "#d97742", decimals: 0, safe: null },
-  { key: "stft_b1", label: "STFT", color: "#8bc34a", decimals: 1, suffix: "%", safe: [-10, 10] },
-  { key: "ltft_b1", label: "LTFT", color: "#b388ff", decimals: 1, suffix: "%", safe: [-10, 10] },
-  { key: "maf_gs", label: "MAF", color: "#3d7ea6", decimals: 2, suffix: " g/s", safe: null },
-  { key: "o2_b1s1_v", label: "O2", color: "#ffb300", decimals: 2, suffix: " V", safe: [0.1, 0.9] },
-  { key: "coolant_temp_c", label: "COOL", color: "#e53935", decimals: 1, suffix: " C", safe: [null, 105] },
-].map((channel) => ({ ...channel, values: [], visible: true, manualRange: null }));
-
-const scope = {
-  paused: false,
-  hover: null,
-  scrub: null,
-  canvas: byId("scope"),
-  hudCanvas: byId("hud-scope"),
-  lastDraw: 0,
-};
-
-function channelRange(channel) {
-  if (channel.manualRange) return channel.manualRange;
-  const values = channel.values.filter((value) => value !== null && Number.isFinite(value));
-  if (!values.length) return channel.safe ? [Math.min(...channel.safe.filter((v) => v !== null), -1), Math.max(...channel.safe.filter((v) => v !== null), 1)] : [0, 1];
-  let low = Math.min(...values);
-  let high = Math.max(...values);
-  if (channel.safe) {
-    const [safeLow, safeHigh] = channel.safe;
-    if (safeLow !== null) low = Math.min(low, safeLow);
-    if (safeHigh !== null) high = Math.max(high, safeHigh);
-  }
-  if (high - low < 1e-6) {
-    high += 1;
-    low -= 1;
-  }
-  const pad = (high - low) * 0.12;
-  return [low - pad, high + pad];
-}
-
-function pushSample(pids) {
-  CHANNELS.forEach((channel) => {
-    const raw = pids ? pids[channel.key] : null;
-    const value = raw === null || raw === undefined || Number.isNaN(Number(raw)) ? null : Number(raw);
-    channel.values.push(value);
-    if (channel.values.length > SCOPE_CAPACITY) channel.values.splice(0, channel.values.length - SCOPE_CAPACITY);
-  });
-}
-
-function buildScopeLegend() {
-  const holder = byId("scope-controls");
-  if (!holder) return;
-  holder.innerHTML = "";
-  CHANNELS.forEach((channel) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `channel${channel.visible ? "" : " off"}`;
-    button.dataset.pid = channel.key;
-    button.style.borderColor = channel.color;
-    button.style.color = channel.color;
-    button.textContent = channel.label;
-    button.title = `Toggle ${channel.label} and click again while holding Shift to reset its Y range`;
-    button.addEventListener("click", (event) => {
-      if (event.shiftKey) {
-        channel.manualRange = null;
-        note(`${channel.label} Y range reset to auto.`);
-        return;
-      }
-      channel.visible = !channel.visible;
-      button.classList.toggle("off", !channel.visible);
-    });
-    holder.append(button);
-  });
-  const auto = byId("scope-auto");
-  if (auto && !auto.dataset.bound) {
-    auto.dataset.bound = "1";
-    auto.addEventListener("click", () => {
-      CHANNELS.forEach((channel) => {
-        channel.manualRange = null;
-      });
-      note("Scope Y ranges are automatic again.");
-    });
-  }
-  const pause = byId("scope-pause");
-  if (pause && !pause.dataset.bound) {
-    pause.dataset.bound = "1";
-    pause.addEventListener("click", () => {
-      scope.paused = !scope.paused;
-      pause.textContent = scope.paused ? "Resume" : "Pause";
-      if (!scope.paused) scope.scrub = null;
-    });
-  }
-}
-
-function valueAtIndex(channel, index) {
-  const length = channel.values.length;
-  if (!length) return null;
-  const clamped = Math.max(0, Math.min(length - 1, index));
-  const item = channel.values[clamped];
-  return item === undefined ? null : item;
-}
-
-function scopeLength() {
-  const first = CHANNELS.find((channel) => channel.values.length) || CHANNELS[0];
-  return Math.max(1, first.values.length);
-}
-
 /**
- * Matches a canvas backing store to its CSS box, so the scope stays sharp on a
- * high-DPI shop tablet and never stretches when the panel or the HUD resizes.
- * Callers draw in CSS pixels; the returned context is pre-scaled by the DPR.
+ * Matches a canvas backing store to its CSS box, so the voice wave stays sharp
+ * on a high-DPI shop tablet. Callers draw in CSS pixels; the returned context
+ * is pre-scaled by the DPR.
  */
 function prepareCanvas(canvas) {
   if (!canvas) return null;
@@ -216,139 +108,6 @@ function prepareCanvas(canvas) {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return { ctx, width, height };
-}
-
-function drawSingleScope(canvas, channels, options = {}) {
-  const prepared = prepareCanvas(canvas);
-  if (!prepared) return;
-  const { ctx, width, height } = prepared;
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = options.background || "#090b0f";
-  ctx.fillRect(0, 0, width, height);
-
-  const visible = channels.filter((channel) => channel.visible);
-  if (!visible.length) {
-    ctx.fillStyle = "#6b7684";
-    ctx.font = "14px DejaVu Sans, sans-serif";
-    ctx.fillText("Every channel is hidden. Toggle one to plot it.", 16, height / 2);
-    return;
-  }
-  const laneHeight = height / visible.length;
-  const total = Math.max(2, options.windowed ? visible[0].values.length : scopeLength());
-  const endIndex = scope.paused && scope.scrub !== null ? Math.min(scope.scrub, total - 1) : total - 1;
-
-  visible.forEach((channel, lane) => {
-    const top = lane * laneHeight + 8;
-    const laneBottom = (lane + 1) * laneHeight - 8;
-    const plotHeight = Math.max(6, laneBottom - top);
-    const [low, high] = channelRange(channel);
-    const span = Math.max(1e-6, high - low);
-    const toY = (value) => laneBottom - ((value - low) / span) * plotHeight;
-
-    ctx.strokeStyle = "rgba(255,255,255,0.06)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, top);
-    ctx.lineTo(width, top);
-    ctx.stroke();
-
-    if (channel.safe) {
-      const [safeLow, safeHigh] = channel.safe;
-      ctx.fillStyle = "rgba(229,57,53,0.16)";
-      if (safeLow !== null) {
-        const y = toY(safeLow);
-        if (y < laneBottom) ctx.fillRect(0, Math.max(top, y), width, laneBottom - Math.max(top, y));
-      }
-      if (safeHigh !== null) {
-        const y = toY(safeHigh);
-        if (y > top) ctx.fillRect(0, top, width, Math.min(laneBottom, y) - top);
-      }
-    }
-
-    ctx.strokeStyle = channel.color;
-    ctx.lineWidth = options.thin ? 1.2 : 1.8;
-    ctx.beginPath();
-    let started = false;
-    for (let index = 0; index <= endIndex; index += 1) {
-      const value = valueAtIndex(channel, Math.min(index, channel.values.length - 1));
-      if (value === null) {
-        started = false;
-        continue;
-      }
-      const x = (index / (total - 1)) * width;
-      const y = toY(value);
-      if (!started) {
-        ctx.moveTo(x, y);
-        started = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = channel.color;
-    ctx.font = `600 ${options.thin ? 11 : 13}px DejaVu Sans, sans-serif`;
-    const latest = valueAtIndex(channel, endIndex);
-    const label = `${channel.label} ${latest === null ? "--" : num(latest, channel.decimals, channel.suffix || "")}`;
-    ctx.fillText(label, 8, top + (options.thin ? 12 : 16));
-  });
-
-  // Crosshair and scrub cursor.
-  const cursor = scope.scrub !== null && scope.paused ? scope.scrub : scope.hover;
-  if (cursor !== null && cursor >= 0 && cursor < total) {
-    const x = (cursor / (total - 1)) * width;
-    ctx.strokeStyle = "rgba(255,255,255,0.4)";
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-}
-
-function scopeIndexFromEvent(event) {
-  const canvas = scope.canvas;
-  if (!canvas) return null;
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width) return null;
-  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-  return Math.round(ratio * (Math.max(2, scopeLength()) - 1));
-}
-
-function updateScopeReadout(index) {
-  const readout = byId("scope-readout");
-  if (!readout) return;
-  const target = index === null ? Math.max(2, scopeLength()) - 1 : index;
-  const parts = CHANNELS.filter((channel) => channel.visible).map((channel) => {
-    const value = valueAtIndex(channel, target);
-    return `${channel.label} ${value === null ? "--" : num(value, channel.decimals, channel.suffix || "")}`;
-  });
-  readout.textContent = `${scope.paused ? "paused" : "live"} @ ${target}: ${parts.join("  ") || "no channel"}`;
-}
-
-function bindScopeEvents() {
-  const canvas = scope.canvas;
-  if (!canvas || canvas.dataset.bound) return;
-  canvas.dataset.bound = "1";
-  canvas.addEventListener("mousemove", (event) => {
-    scope.hover = scopeIndexFromEvent(event);
-    updateScopeReadout(scope.hover);
-  });
-  canvas.addEventListener("mouseleave", () => {
-    scope.hover = null;
-    updateScopeReadout(null);
-  });
-  canvas.addEventListener("pointerdown", (event) => {
-    if (!scope.paused) return;
-    scope.scrub = scopeIndexFromEvent(event);
-    updateScopeReadout(scope.scrub);
-  });
-  canvas.addEventListener("pointermove", (event) => {
-    if (!scope.paused || scope.scrub === null) return;
-    scope.scrub = scopeIndexFromEvent(event);
-    updateScopeReadout(scope.scrub);
-  });
 }
 
 // ---------------------------------------------------------------------- HUD ----
@@ -397,7 +156,10 @@ function updateHud(pids) {
     const bits = [];
     if (state.dtcs.length) bits.push(`DTC ${state.dtcs.join(", ")}`);
     if (state.recording.recording) bits.push(`REC ${state.recording.samples} samples`);
-    if (state.replay) bits.push(`REPLAY x${state.replay.speed}`);
+    if (state.replay && state.replay.active) {
+      const speed = Number(state.replay.speed || 1);
+      bits.push(`REPLAY x${Number.isFinite(speed) ? speed : 1}`);
+    }
     if (state.voice !== "idle") bits.push(`VOICE ${state.voice.toUpperCase()}`);
     if (state.connected === false) bits.push("ADAPTER DROPPED");
     alertBox.textContent = bits.join("   •   ") || "nominal";
@@ -504,32 +266,6 @@ function chime(kind) {
   }
 }
 
-// ------------------------------------------------------------------- gauges ----
-
-const o2History = [];
-
-function gauge(id, text) {
-  const node = byId(id);
-  if (node) node.textContent = text;
-}
-
-function drawSpark() {
-  const prepared = prepareCanvas(byId("o2-spark"));
-  if (!prepared) return;
-  const { ctx, width: w, height: h } = prepared;
-  ctx.clearRect(0, 0, w, h);
-  ctx.strokeStyle = "#8bc34a";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  o2History.forEach((value, index) => {
-    const x = (index / Math.max(1, o2History.length - 1)) * (w - 4) + 2;
-    const y = h - 4 - Math.max(0, Math.min(1, value)) * (h - 8);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-}
-
 function drawWave() {
   const prepared = prepareCanvas(byId("voice-wave"));
   if (!prepared) return;
@@ -567,29 +303,7 @@ function applyTick(message) {
   if (message.dtcs) state.dtcs = message.dtcs;
   if (message.source_mode !== undefined) state.sourceMode = message.source_mode;
   if (message.connected !== undefined) state.connected = message.connected;
-  if (message.scenario) body.dataset.scenario = message.scenario;
-  pushSample(pids);
   lab.setTelemetry(pids, state.dtcs);
-  gauge("g-rpm", num(pids.rpm, 0));
-  gauge("g-coolant", pids.coolant_temp_c == null ? "--" : `${Number(pids.coolant_temp_c).toFixed(0)} C`);
-  gauge("g-stft", num(pids.stft_b1, 1, "%"));
-  gauge("g-ltft", num(pids.ltft_b1, 1, "%"));
-  gauge("g-timing", num(pids.timing_advance_deg, 1, "°"));
-  gauge("g-battery", num(pids.battery_v, 1, " V"));
-  gauge("g-speed", num(pids.vehicle_speed_kph, 0));
-  gauge("g-load", num(pids.load_pct, 0, "%"));
-  const trim = byId("trim-bar");
-  if (trim && pids.stft_b1 != null) {
-    const clamped = Math.max(-25, Math.min(25, Number(pids.stft_b1)));
-    trim.style.width = `${Math.abs(clamped) * 2}%`;
-    trim.style.marginLeft = clamped >= 0 ? "50%" : `${50 + clamped * 2}%`;
-    trim.style.background = Math.abs(clamped) > 10 ? "#d97742" : "#8bc34a";
-  }
-  if (pids.o2_b1s1_v != null) {
-    o2History.push(Number(pids.o2_b1s1_v));
-    if (o2History.length > 80) o2History.shift();
-    drawSpark();
-  }
   renderPills(state.dtcs);
   const link = byId("obd-link");
   if (link) {
@@ -597,7 +311,7 @@ function applyTick(message) {
       ? (message.error || "Adapter reconnecting")
       : message.replay
         ? `replay ${Number(message.position || 0).toFixed(1)}s`
-        : message.scenario || message.source_mode || "live";
+        : message.source_mode || "live";
   }
   updateHud(pids);
 }
@@ -1565,14 +1279,6 @@ async function sendCommand(text) {
   }
 }
 
-async function startTelemetry(scenario) {
-  const { ok, data } = await postJson(`/api/devices/${deviceId}/telemetry/start`, { mode: "simulator", scenario });
-  if (ok && data) {
-    state.sourceMode = "simulator";
-    note(`Simulator running: ${scenario}.`);
-  }
-}
-
 async function refreshMeta() {
   const { ok, data } = await api(`/api/devices/${deviceId}`);
   if (!ok || !data) return;
@@ -1818,32 +1524,6 @@ function bindControls() {
       }
     });
   }
-  const clear = byId("clear-btn");
-  if (clear) {
-    clear.addEventListener("click", async () => {
-      await api(`/api/devices/${deviceId}/telemetry/clear`, { method: "POST" });
-    });
-  }
-  const scenarioSelect = byId("scenario-select");
-  if (scenarioSelect) {
-    scenarioSelect.addEventListener("change", async (event) => {
-      const scenario = event.target.value;
-      const { ok, data } = await api(`/api/devices/${deviceId}/telemetry/state`);
-      if (!ok) return;
-      if (!data || !data.running) {
-        await startTelemetry(scenario);
-        return;
-      }
-      await postJson(`/api/devices/${deviceId}/telemetry/scenario`, { scenario });
-    });
-  }
-  const simStart = byId("sim-start");
-  if (simStart) {
-    simStart.addEventListener("click", () => {
-      const select = byId("scenario-select");
-      startTelemetry(select ? select.value : "normal");
-    });
-  }
   const commandForm = byId("command-form");
   if (commandForm) {
     commandForm.addEventListener("submit", (event) => {
@@ -1931,10 +1611,8 @@ function bindControls() {
   if (obdForm) {
     obdForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const select = byId("scenario-select");
       await postJson(`/api/devices/${deviceId}/telemetry/start`, {
         mode: obdForm.elements.mode.value,
-        scenario: select ? select.value : "normal",
         port: obdForm.elements.port.value || null,
         host: obdForm.elements.host.value || null,
         tcp_port: Number(obdForm.elements.tcp_port.value || 35000),
@@ -2037,14 +1715,6 @@ function frame(timestamp) {
   // One draw per animation frame, capped near 60 fps.
   if (timestamp - lastFrame < 14) return;
   lastFrame = timestamp;
-  if (scope.canvas) drawSingleScope(scope.canvas, CHANNELS);
-  // Telemetry arrives at 8 Hz, so the garage HUD redraws at 20 fps: the slice
-  // copies it makes every frame cost a third of the garbage this way.
-  if (state.hudOpen && scope.hudCanvas && timestamp - lastHudFrame >= 45) {
-    lastHudFrame = timestamp;
-    const windowed = CHANNELS.map((channel) => ({ ...channel, values: channel.values.slice(-200) }));
-    drawSingleScope(scope.hudCanvas, windowed, { background: "#090b0f", thin: true, windowed: true });
-  }
   drawWave();
 }
 
@@ -2082,11 +1752,8 @@ document.addEventListener("tim-ask", (event) => {
 
 function boot() {
   const assembly = byId("assembly");
-  buildScopeLegend();
-  bindScopeEvents();
   buildHud();
   bindControls();
-  pushSample({});
   frameHandle = requestAnimationFrame(frame);
   if (!deviceId) return;
   connectSocket();
@@ -2100,13 +1767,8 @@ function boot() {
   api(`/api/devices/${deviceId}/telemetry/record/status`).then(({ ok, data }) => {
     if (ok && data) state.recording = data;
   });
-  switchTab("scope");
-  if (body.dataset.hud === "1") {
-    setHud(true);
-    const select = byId("scenario-select");
-    if (select) select.value = "vacuum_leak";
-    startTelemetry("vacuum_leak");
-  }
+  switchTab("maintenance");
+  if (body.dataset.hud === "1") setHud(true);
   loadStoredVehicleModel().then((loaded) => {
     if (loaded) return;
     if (body.dataset.custom && assembly && body.dataset.model === "custom") {

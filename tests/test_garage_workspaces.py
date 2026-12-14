@@ -53,7 +53,7 @@ def test_bay_pin_pause_and_graph(client):
     _start(client, device_id)
     _tick(device_id)
     payload = client.get(f"/api/devices/{device_id}/bay").json()
-    assert payload["source"] == "demo"
+    assert payload["source"] in {"live", "replay"}
     rpm = next(row for row in payload["pids"] if row["key"] == "rpm")
     assert rpm["supported"] is True
     assert rpm["value"] is not None
@@ -153,12 +153,13 @@ def test_console_is_read_only_and_allowlisted(client):
     assert blocked.status_code == 400
     assert "read-only" in blocked.json()["detail"].lower()
 
-    reply = client.post(f"/api/devices/{device_id}/console", json={"request": "01 0C"})
-    assert reply.status_code == 200
-    body = reply.json()
-    assert body["ok"] is True
-    assert body["source"] == "simulator"
-    assert body["raw"].startswith("41 0C")
+    # A session that cannot send raw requests says so; it never fabricates a reply.
+    allowed = client.post(f"/api/devices/{device_id}/console", json={"request": "01 0C"})
+    assert allowed.status_code == 200
+    body = allowed.json()
+    assert body["ok"] is False
+    assert body["raw"] is None
+    assert "cannot send raw requests" in body["note"]
 
     unknown = client.post(f"/api/devices/{device_id}/console", json={"request": "0902"})
     assert unknown.status_code == 200

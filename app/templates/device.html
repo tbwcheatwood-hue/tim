@@ -32,42 +32,12 @@
 <main class="workspaces">
   <section id="ws-bay" class="workspace" data-workspace-panel="bay" role="tabpanel" aria-label="Bay">
     <div id="bay-root" class="bay-workspace"></div>
-    <section class="panel scope-panel">
-      <div id="scope-controls" class="scope-controls"></div>
-      <canvas id="scope" width="960" height="320" aria-label="Multi-PID oscilloscope"></canvas>
-      <div class="row">
-        <button id="scope-pause" class="tactile" type="button">Pause</button>
-        <button id="scope-auto" class="tactile" type="button">Auto Y</button>
-        <span id="scope-readout" class="muted">--</span>
-      </div>
-    </section>
-    <footer class="gauges">
-      <div class="gauge"><span>RPM</span><strong id="g-rpm">--</strong></div>
-      <div class="gauge"><span>COOLANT</span><strong id="g-coolant">--</strong></div>
-      <div class="gauge"><span>STFT</span><strong id="g-stft">--</strong></div>
-      <div class="trim-track" aria-hidden="true"><div id="trim-bar"></div></div>
-      <div class="gauge"><span>LTFT</span><strong id="g-ltft">--</strong></div>
-      <canvas id="o2-spark" width="180" height="48" aria-label="O2 waveform"></canvas>
-      <div class="gauge"><span>TIMING</span><strong id="g-timing">--</strong></div>
-      <div class="gauge"><span>BATT</span><strong id="g-battery">--</strong></div>
-      <div class="gauge"><span>KM/H</span><strong id="g-speed">--</strong></div>
-      <div class="gauge"><span>LOAD</span><strong id="g-load">--</strong></div>
-    </footer>
   </section>
 
   <section id="ws-diagnose" class="workspace" data-workspace-panel="diagnose" role="tabpanel" aria-label="Diagnose" hidden>
     <div id="diagnose-root" class="diagnose-workspace"></div>
     <div class="row diagnose-actions">
       <button id="snapshot-btn" class="tactile olive" type="button">Snapshot &amp; Diagnose</button>
-      <button id="clear-btn" class="tactile" type="button">Clear fault (demo)</button>
-      <label>Demo sim
-        <select id="scenario-select">
-          {% for key, summary in scenarios.items() %}
-          <option value="{{ key }}">{{ key }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <button id="sim-start" class="tactile" type="button">Run demo</button>
     </div>
     <div id="dtc-pills" class="row"></div>
     <div id="diagnosis"></div>
@@ -130,11 +100,10 @@
         <h2>OBD-II adapter</h2>
         <form id="obd-form" class="stack">
           <select name="mode">
-            <option value="simulator">Driveway simulator</option>
+            <option value="auto">Auto-detect</option>
             <option value="serial">USB serial ELM327</option>
             <option value="rfcomm">Bluetooth RFCOMM</option>
             <option value="tcp">Wi-Fi TCP</option>
-            <option value="auto">Auto</option>
           </select>
           <input name="port" placeholder="Serial port, e.g. /dev/ttyUSB0">
           <input name="baud" value="38400" inputmode="numeric">
@@ -179,7 +148,6 @@
     <p id="adapter-state" class="muted">No session</p>
     <label>Transport
       <select name="mode">
-        <option value="simulator">Demo simulator</option>
         <option value="auto">Auto-detect</option>
         <option value="serial">USB serial</option>
         <option value="rfcomm">Bluetooth RFCOMM</option>
@@ -201,7 +169,6 @@
 
 <div id="hud-overlay" class="hud-overlay" hidden>
   <div id="hud-grid" class="hud-grid"></div>
-  <canvas id="hud-scope" width="1200" height="280" aria-label="Garage HUD oscilloscope"></canvas>
   <div id="hud-alerts" class="hud-alerts"></div>
   <div id="hud-captions" class="hud-captions" aria-live="polite"></div>
   <button id="hud-exit" class="tactile" type="button">Exit HUD</button>

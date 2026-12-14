@@ -21,7 +21,7 @@ def test_branding_and_library(client):
     page = client.get(f"/devices/{device['id']}")
     assert page.status_code == 200
     assert "Launch T.I.M. HUD" in page.text
-    assert 'id="scope"' in page.text
+    assert 'id="bay-root"' in page.text
     assert 'id="hud-overlay"' in page.text
     viewer = client.get(f"/viewer/{device['id']}")
     assert viewer.status_code == 200
@@ -157,18 +157,14 @@ def test_diagnostic_tree_http_flow(client):
     assert client.get(f"/api/devices/{device_id}/diagnostic/tree").json()["active"] is False
 
 
-def test_simulator_scenario_endpoint(client):
-    device_id = _device(client, "Sim")
-    started = client.post(f"/api/obd/sim/scenario", json={"scenario": "o2_sensor_dead", "device_id": device_id})
-    assert started.status_code == 200
-    assert started.json()["scenario"] == "o2_sensor_dead"
-    assert started.json()["state"]["running"] is True
-    switched = client.post(f"/api/obd/sim/scenario", json={"scenario": "adapter_drop", "device_id": device_id})
-    assert switched.status_code == 200
-    assert switched.json()["state"]["scenario"] == "adapter_drop"
-    assert client.post("/api/obd/sim/scenario", json={"scenario": "nope", "device_id": device_id}).status_code == 400
-    scenarios = client.get("/api/obd/sim/scenarios").json()
-    assert {item["id"] for item in scenarios} >= {"normal", "vacuum_leak", "adapter_drop"}
+def test_no_demo_routes_remain(client):
+    assert client.get("/api/telemetry/scenarios").status_code == 404
+    assert client.post("/api/demo/seed").status_code == 404
+    assert client.get("/api/obd/sim/scenarios").status_code == 404
+    assert client.post("/api/obd/sim/scenario", json={"scenario": "vacuum_leak"}).status_code == 404
+    device_id = _device(client, "No demo")
+    assert client.post(f"/api/devices/{device_id}/telemetry/scenario", json={"scenario": "normal"}).status_code == 404
+    assert client.post(f"/api/devices/{device_id}/telemetry/clear").status_code == 404
 
 
 def test_llm_health_degrades_without_a_model(client):
@@ -257,7 +253,7 @@ def test_offline_llm_and_bad_input_answer_without_hanging(client):
     assert client.post(f"/api/devices/{device_id}/query", json={"question": "x" * 2500}).status_code == 422
     assert client.post(f"/api/devices/{device_id}/voice/command", json={"text": "   "}).status_code == 400
     assert client.post(
-        f"/api/devices/{device_id}/telemetry/start", json={"mode": "simulator", "scenario": "nope"}
+        f"/api/devices/{device_id}/telemetry/start", json={"mode": "carrier-pigeon"}
     ).status_code == 400
     assert client.post(
         f"/api/devices/{device_id}/maintenance/entries", json={"work_performed": ""}

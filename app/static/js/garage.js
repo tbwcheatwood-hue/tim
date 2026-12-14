@@ -91,7 +91,6 @@ function adapterLabel(adapter) {
   // already says whether the numbers are live or demo.
   const name = ((adapter && adapter.name) || "Adapter").replace(/\s*\(.*?\)\s*/g, " ").trim();
   const voltage = adapter && adapter.voltage;
-  if (state === "demo") return `${name} · demo`;
   if (state === "live") return voltage == null ? `${name} · live` : `${name} · ${Number(voltage).toFixed(1)} V`;
   if (state === "reconnecting") return "Reconnecting";
   if (state === "connecting") return "Connecting";
@@ -108,8 +107,8 @@ function updateStrip(payload) {
   if (chip) chip.dataset.state = state;
 
   const source = payload.source || "none";
-  const sourceText = { demo: "Demo data", live: "Live", replay: "Replay", none: "No source" }[source] || "No source";
-  setChip("source-chip", sourceText, source === "live" ? "ok" : source === "demo" ? "info" : "muted");
+  const sourceText = { live: "Live", replay: "Replay", none: "No source" }[source] || "No source";
+  setChip("source-chip", sourceText, source === "live" ? "ok" : "muted");
 
   const voltage = adapter.voltage;
   if (adapter.voltage_unavailable || voltage == null) {
@@ -196,11 +195,9 @@ async function connectAdapter() {
   const form = byId("adapter-form");
   if (!form) return;
   const data = new FormData(form);
-  const mode = String(data.get("mode") || "simulator");
-  const scenarioSelect = byId("scenario-select");
+  const mode = String(data.get("mode") || "auto");
   const payload = {
     mode,
-    scenario: scenarioSelect ? scenarioSelect.value : "healthy_idle",
     port: String(data.get("port") || "").trim() || null,
     host: String(data.get("host") || "").trim() || null,
     baud: Number(data.get("baud") || 38400),
@@ -208,7 +205,7 @@ async function connectAdapter() {
   };
   try {
     await postJson(`/api/devices/${deviceId}/telemetry/start`, payload);
-    note(mode === "simulator" ? "Demo simulator running." : "Adapter connected.");
+    note("Adapter connected.");
     const dialog = byId("adapter-dialog");
     if (dialog && dialog.open) dialog.close();
     await tick();
@@ -234,10 +231,6 @@ const bay = createBay({
   deviceId,
   fetchJson,
   onError: (error) => note(error.message || String(error)),
-  onOpenHud: () => {
-    const toggle = byId("hud-toggle");
-    if (toggle) toggle.click();
-  },
 });
 
 const diagnose = createDiagnose({

@@ -319,8 +319,6 @@ def test_replay_owns_the_room_until_it_stops():
         await replay_session(device_id, recording_id, 0.5)
         with pytest.raises(RuntimeError):
             await manager.set_scenario(device_id, "normal")
-        with pytest.raises(RuntimeError):
-            await manager.clear_faults(device_id)
 
         # Starting live polling ends the replay instead of interleaving with it.
         await manager.start(device_id, mode="simulator", scenario="normal")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import socket
 import threading
@@ -1015,7 +1016,6 @@ class OBDSession:
             },
             "recording": recording_status(self.device_id),
             "replay": replay_status(self.device_id),
-            "scenarios": SCENARIOS,
         }
 
 
@@ -1551,10 +1551,14 @@ class OBDManager:
     def get(self, device_id: int) -> OBDSession | None:
         return self.sessions.get(int(device_id))
 
-    async def start(self, device_id: int, mode: str = "simulator", scenario: str = "healthy_idle", port: str | None = None, host: str | None = None, tcp_port: int = 35000, baud: int = 38400) -> OBDSession:
+    async def start(self, device_id: int, mode: str = "auto", scenario: str = "healthy_idle", port: str | None = None, host: str | None = None, tcp_port: int = 35000, baud: int = 38400) -> OBDSession:
         await self.stop(device_id)
         # A live poll and a replay cannot share the room.
         await replay_control(device_id, "stop")
+        if mode == "simulator" and os.environ.get("TIM_TEST_SIMULATOR") != "1":
+            # The simulator is a test fixture, not a product mode: nothing the
+            # running app can reach may start it.
+            raise RuntimeError("No adapter is configured. Connect an ELM327 to read a vehicle.")
         if scenario not in SCENARIOS:
             raise ValueError(f"Unknown scenario: {scenario}")
         session = OBDSession(device_id, mode, scenario, port, host, tcp_port, baud, settings.poll_hz)
@@ -1578,20 +1582,6 @@ class OBDManager:
         await session.push_sample()
         return session
 
-    async def clear_faults(self, device_id: int) -> OBDSession:
-        if replay_status(device_id).get("active"):
-            raise RuntimeError("Stop the replay before clearing faults")
-        session = self.get(device_id)
-        if session is None:
-            raise RuntimeError("No telemetry session is running")
-        if session.mode == "simulator":
-            session.sim.clear_faults()
-        elif session.adapter is not None:
-            await asyncio.to_thread(_clear_codes, session.adapter)
-        session._last_dtcs = None
-        await session.push_sample()
-        return session
-
     def reset(self) -> None:
         for session in list(self.sessions.values()):
             session.running = False
@@ -1610,18 +1600,6 @@ class OBDManager:
 
         stop_host_listener()
 
-
-def _clear_codes(adapter) -> None:
-    if isinstance(adapter, ELM327Client):
-        adapter._write("04")
-        adapter._read_until_prompt()
-        adapter.dtcs = []
-        return
-    if isinstance(adapter, PythonOBDAdapter) and adapter.conn is not None:
-        import obd
-
-        adapter.conn.query(obd.commands.CLEAR_DTC)
-        adapter.dtcs = []
 
 
 manager = OBDManager()

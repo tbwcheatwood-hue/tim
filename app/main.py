@@ -39,7 +39,6 @@ from app.services.extensions.obd import (
     start_recording,
     stop_recording,
 )
-from app.services.extensions.obd_simulator import SCENARIOS
 from app.services.extensions.voice import (
     handle_command,
     host_status,
@@ -141,16 +140,14 @@ class HotspotIn(BaseModel):
 
 
 class TelemetryStart(BaseModel):
-    mode: str = "simulator"
+    mode: str = "auto"
+    # Fixture selector only: no screen sends it, and the session layer refuses a
+    # simulator session unless the test gate is on.
     scenario: str = "healthy_idle"
     port: str | None = None
     host: str | None = None
     tcp_port: int = 35000
     baud: int = 38400
-
-
-class ScenarioIn(BaseModel):
-    scenario: str
 
 
 class VoiceText(BaseModel):
@@ -254,7 +251,6 @@ def device_page(request: Request, device_id: int, hud: int = 0):
             "app_name": settings.app_name,
             "app_short": settings.app_short,
             "hud": bool(hud),
-            "scenarios": SCENARIOS,
         },
     )
 
@@ -364,18 +360,6 @@ def one_dtc(code: str):
     return info
 
 
-@app.get("/api/telemetry/scenarios")
-def scenarios():
-    return [{"id": key, "summary": value} for key, value in SCENARIOS.items()]
-
-
-@app.post("/api/demo/seed")
-def demo_seed():
-    from scripts.seed_demo import seed_demo
-
-    return seed_demo()
-
-
 @app.get("/api/devices")
 def api_devices():
     return db.list_devices()
@@ -396,7 +380,7 @@ def api_device(device_id: int):
         "specs": db.list_specs(device_id),
         "hotspots": db.list_hotspots(device_id),
         "model3d": vehicle_model_payload(device_id),
-        "telemetry": manager.get(device_id).state() if manager.get(device_id) else {"running": False, "scenarios": SCENARIOS},
+        "telemetry": manager.get(device_id).state() if manager.get(device_id) else {"running": False},
     }
 
 
@@ -631,8 +615,8 @@ def api_vehicle_model_delete(vehicle_id: int):
 @app.post("/api/devices/{device_id}/telemetry/start")
 async def api_telemetry_start(device_id: int, body: TelemetryStart):
     await _device_or_404_async(device_id)
-    if body.scenario not in SCENARIOS:
-        raise HTTPException(status_code=400, detail="Unknown simulator scenario")
+    # "simulator" stays a test fixture: the session layer refuses it unless the
+    # test gate is set, so a normal install only ever opens a real adapter.
     if body.mode not in {"simulator", "serial", "rfcomm", "tcp", "auto"}:
         raise HTTPException(status_code=400, detail="Unknown telemetry mode")
     try:
@@ -667,7 +651,6 @@ def api_telemetry_state(device_id: int):
     if session is None:
         return {
             "running": False,
-            "scenarios": SCENARIOS,
             "latest": None,
             "recording": recording_status(device_id),
             "replay": replay_status(device_id),
@@ -676,28 +659,6 @@ def api_telemetry_state(device_id: int):
     state["recording"] = recording_status(device_id)
     state["replay"] = replay_status(device_id)
     return state
-
-
-@app.post("/api/devices/{device_id}/telemetry/scenario")
-async def api_scenario(device_id: int, body: ScenarioIn):
-    await _device_or_404_async(device_id)
-    if body.scenario not in SCENARIOS:
-        raise HTTPException(status_code=400, detail="Unknown simulator scenario")
-    try:
-        session = await manager.set_scenario(device_id, body.scenario)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return session.state()
-
-
-@app.post("/api/devices/{device_id}/telemetry/clear")
-async def api_clear(device_id: int):
-    await _device_or_404_async(device_id)
-    try:
-        session = await manager.clear_faults(device_id)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return session.state()
 
 
 @app.post("/api/devices/{device_id}/telemetry/snapshot")
@@ -858,11 +819,6 @@ class PinIn(BaseModel):
     label: str = ""
 
 
-class SimScenarioIn(BaseModel):
-    scenario: str
-    device_id: int | None = None
-
-
 @app.post("/api/devices/{device_id}/telemetry/record/start")
 def api_record_start(device_id: int, body: RecordIn | None = None):
     device = _device_or_404(device_id)
@@ -927,34 +883,6 @@ def api_anomalies(device_id: int):
         "window": len(samples),
         "block": anomaly_prompt_block(samples),
     }
-
-
-@app.post("/api/obd/sim/scenario")
-async def api_sim_scenario(body: SimScenarioIn):
-    """Injects a simulator fault scenario (normal, vacuum_leak, adapter_drop...)."""
-    if body.scenario not in SCENARIOS:
-        raise HTTPException(status_code=400, detail="Unknown simulator scenario")
-    device_id = body.device_id
-    if device_id is None:
-        devices = await run_in_threadpool(db.list_devices)
-        if len(devices) != 1:
-            raise HTTPException(status_code=400, detail="device_id is required when the library does not hold exactly one device")
-        device_id = devices[0]["id"]
-    await _device_or_404_async(device_id)
-    session = manager.get(device_id)
-    try:
-        if session is None or session.mode != "simulator":
-            session = await manager.start(device_id, mode="simulator", scenario=body.scenario)
-        else:
-            session = await manager.set_scenario(device_id, body.scenario)
-    except (RuntimeError, OSError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc) or "The simulator did not start") from exc
-    return {"device_id": device_id, "scenario": body.scenario, "state": session.state()}
-
-
-@app.get("/api/obd/sim/scenarios")
-def api_sim_scenarios():
-    return [{"id": key, "summary": value} for key, value in SCENARIOS.items()]
 
 
 # -------------------------------------------------- guided diagnostic trees ----
@@ -1343,8 +1271,6 @@ def _bay_payload(device_id: int) -> dict:
         rows.append(row)
     if session is None:
         source = "none"
-    elif session.mode == "simulator":
-        source = "demo"
     elif replay_status(device_id).get("active"):
         source = "replay"
     else:
@@ -1390,26 +1316,6 @@ def api_diagnostics(device_id: int):
     return diagnostics_payload(device_id)
 
 
-def _simulated_reply(session, request: str) -> str | None:
-    """Encodes a Mode 01 reply from the simulator's latest values."""
-    pids = (session.latest or {}).get("pids") or {}
-    if request == "010C" and pids.get("rpm") is not None:
-        raw = int(round(float(pids["rpm"]) * 4)) & 0xFFFF
-        return f"41 0C {raw >> 8:02X} {raw & 0xFF:02X}"
-    if request == "0105" and pids.get("coolant_temp_c") is not None:
-        return f"41 05 {int(round(float(pids['coolant_temp_c']) + 40)) & 0xFF:02X}"
-    if request == "010D" and pids.get("vehicle_speed_kph") is not None:
-        return f"41 0D {int(round(float(pids['vehicle_speed_kph']))) & 0xFF:02X}"
-    if request == "0104" and pids.get("load_pct") is not None:
-        return f"41 04 {int(round(float(pids['load_pct']) * 255 / 100)) & 0xFF:02X}"
-    if request == "0111" and pids.get("throttle_pct") is not None:
-        return f"41 11 {int(round(float(pids['throttle_pct']) * 255 / 100)) & 0xFF:02X}"
-    if request == "0142" and pids.get("battery_v") is not None:
-        raw = int(round(float(pids["battery_v"]) * 1000)) & 0xFFFF
-        return f"41 42 {raw >> 8:02X} {raw & 0xFF:02X}"
-    return None
-
-
 @app.post("/api/devices/{device_id}/console")
 def api_console(device_id: int, body: ConsoleIn):
     """Read-only raw request console with an explicit allowlist."""
@@ -1423,23 +1329,6 @@ def api_console(device_id: int, body: ConsoleIn):
     session = manager.get(device_id)
     if session is None:
         raise HTTPException(status_code=409, detail="Start a telemetry session first")
-    if session.mode == "simulator":
-        raw = _simulated_reply(session, request)
-        if raw is None:
-            return {
-                "ok": False,
-                "source": "simulator",
-                "request": request,
-                "raw": None,
-                "note": "The simulator does not model that request.",
-            }
-        return {
-            "ok": True,
-            "source": "simulator",
-            "request": request,
-            "raw": raw,
-            "note": "Simulator reply built from the demo values, not a real ECU.",
-        }
     reader = getattr(session.adapter, "raw_request", None)
     if reader is None:
         return {

@@ -87,28 +87,8 @@ button.ptt { min-height: 52px; font-size: 1.05rem; }
 .diagnosis-card h3, .part-card h2 { margin: 0 0 8px; font-size: 1rem; }
 .step { color: var(--muted); font-size: 0.88rem; }
 
-.gauges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: stretch;
-  padding: 10px;
-  background: #101318;
-  border-top: 1px solid var(--line);
-}
-.gauge {
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  min-width: 88px;
-  padding: 8px 10px;
-}
-.gauge span { display: block; color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; }
-.gauge strong { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 1.25rem; }
-.trim-track { width: 120px; height: 10px; background: #0b0d10; border-radius: 99px; position: relative; overflow: hidden; align-self: center; }
-#trim-bar { position: absolute; top: 0; bottom: 0; width: 0; background: var(--olive); }
 .pill { border: 1px solid var(--red); color: #ffd7d4; background: #3a1515; border-radius: 99px; padding: 6px 10px; }
-#o2-spark, #voice-wave { background: #0b0d10; border-radius: 8px; width: 100%; max-width: 220px; height: 54px; }
+#voice-wave { background: #0b0d10; border-radius: 8px; }
 
 .part-card {
   position: fixed;
@@ -121,7 +101,7 @@ button.ptt { min-height: 52px; font-size: 1.05rem; }
 }
 .part-card[hidden] { display: none; }
 
-/* ------------------------------------------------ shop tools and scope ---- */
+/* --------------------------------------------------------- shop tools ---- */
 
 .build-tools { background: #0c0f13; border-top: 1px solid var(--line); padding: 10px 16px 18px; }
 .tab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -137,31 +117,6 @@ button.ptt { min-height: 52px; font-size: 1.05rem; }
 .tab-panel[hidden] { display: none; }
 .panel-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .panel-head h3 { margin: 0; font-size: 1rem; }
-#scope {
-  width: 100%;
-  height: auto;
-  display: block;
-  background: #090b0f;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  touch-action: none;
-}
-.scope-controls { display: flex; flex-wrap: wrap; gap: 6px; }
-.channel {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid var(--line);
-  background: #10151a;
-  border-radius: 99px;
-  padding: 4px 11px;
-  font-size: 0.86rem;
-  cursor: pointer;
-}
-.channel .swatch { width: 11px; height: 11px; border-radius: 3px; background: currentColor; }
-.channel.off { opacity: 0.4; text-decoration: line-through; }
-#scope-readout { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 0.85rem; }
-
 .ledger-table, .spec-table, .interval-table {
   width: 100%;
   border-collapse: collapse;
@@ -199,14 +154,16 @@ button.ptt { min-height: 52px; font-size: 1.05rem; }
   position: fixed;
   inset: 0;
   z-index: 40;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   gap: 12px;
   padding: 18px;
   background: #090b0f;
   overflow: auto;
 }
 .hud-overlay[hidden] { display: none; }
+.hud-overlay #hud-exit { align-self: flex-start; }
 .hud-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .hud-card { background: #0e1216; border: 2px solid #1d242c; border-radius: 16px; padding: 10px 14px; }
 .hud-card.warn { border-color: var(--amber); }
@@ -219,7 +176,6 @@ button.ptt { min-height: 52px; font-size: 1.05rem; }
   font-weight: 700;
   line-height: 1.05;
 }
-#hud-scope { width: 100%; height: auto; min-height: 0; background: #06080a; border-radius: 12px; }
 .hud-alerts { display: flex; flex-wrap: wrap; gap: 8px; font-size: 1.05rem; color: var(--ink); }
 .hud-alerts[data-state="ok"] { color: var(--olive); }
 .hud-alerts[data-state="alert"] { color: #ffd7d4; font-weight: 600; }
@@ -258,7 +214,6 @@ body.hud-mode .shell {
 body.hud-mode .stage, body.hud-mode .rail { min-height: 0; height: 100%; }
 body.hud-mode .stage-split { height: 100%; }
 body.hud-mode .stage-split canvas { min-height: 0; height: 100%; }
-body.hud-mode .gauges { height: 168px; position: sticky; bottom: 0; }
 body.hud-mode .part-card { top: 12px; }
 body.hud-mode .build-tools { display: none; }
 
@@ -306,7 +261,6 @@ body.hud-mode .lab-overlay { display: none; }
   .hud-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .hud-overlay { padding: 10px; }
   .hud-value { font-size: clamp(1.6rem, 9vw, 2.6rem); }
-  #scope { min-height: 220px; }
   .ledger-table, .spec-table, .interval-table { min-width: 520px; }
   .lab-overlay { left: 6px; top: 6px; right: 6px; gap: 4px; padding: 6px; }
   .lab-overlay input[type="range"] { width: 92px; }
@@ -371,7 +325,6 @@ body.hud-mode .lab-overlay { display: none; }
 .workspaces { padding: 0 0 24px; }
 .workspace { padding: 10px; }
 .workspace[hidden] { display: none; }
-.scope-panel { margin: 10px 0; }
 .diagnose-actions { flex-wrap: wrap; gap: 8px; padding: 8px 0; }
 
 .adapter-dialog {
@@ -396,6 +349,17 @@ body.hud-mode .lab-overlay { display: none; }
     scrollbar-width: none;
   }
   .status-strip .chip { flex: 0 0 auto; }
+  /* Actions first, readings after: the talk and record buttons must be the
+     first thing a gloved thumb can reach on a narrow screen. */
+  #adapter-chip { order: 1; }
+  #ptt { order: 2; }
+  #record-btn { order: 3; }
+  #record-timer { order: 4; }
+  #hud-toggle { order: 5; }
+  #source-chip { order: 6; }
+  #voltage-chip { order: 7; }
+  #power-chip { order: 8; }
+  #voice-wave { order: 9; }
   .status-strip::-webkit-scrollbar { display: none; }
   .chip { min-height: 44px; padding: 0 9px; font-size: 0.76rem; }
   #adapter-text {

@@ -13,6 +13,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 os.environ["TIM_DATA_DIR"] = tempfile.mkdtemp(prefix="tim-smoke-")
+# The simulator is a test fixture only: the running app refuses to start it.
+os.environ["TIM_TEST_SIMULATOR"] = "1"
 os.environ["TIM_LLM_BASE_URL"] = "http://127.0.0.1:9"
 os.environ["TIM_OLLAMA_URL"] = "http://127.0.0.1:9"
 os.environ["TIM_LLM_TIMEOUT"] = "0.2"
@@ -122,9 +124,7 @@ def main() -> None:
                 kinds.add(socket.receive_json()["type"])
             assert "telemetry_tick" in kinds, kinds
 
-        # HIL scenarios and telemetry recording.
-        assert _json(client, "GET", "/api/obd/sim/scenarios")
-        assert _json(client, "POST", "/api/obd/sim/scenario", json={"scenario": "vacuum_leak", "device_id": device_id})
+        # Telemetry recording.
         assert _json(client, "POST", f"/api/devices/{device_id}/telemetry/record/start", json={"notes": "smoke"})["recording"] is True
         assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/record/status")["recording"] is True
         assert _json(client, "POST", f"/api/devices/{device_id}/telemetry/record/stop")["recording"] is False

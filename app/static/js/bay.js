@@ -197,16 +197,11 @@ export function createBay(options = {}) {
   pickerButton.setAttribute("aria-expanded", "false");
   pickerButton.setAttribute("aria-controls", "bay-picker");
 
-  const hudButton = document.createElement("button");
-  hudButton.type = "button";
-  hudButton.className = "bay-btn bay-hud-toggle";
-  hudButton.textContent = "Garage HUD";
-
   const toolbarNote = document.createElement("span");
   toolbarNote.className = "bay-toolbar-note";
   toolbarNote.setAttribute("role", "status");
 
-  toolbar.append(pickerButton, hudButton, toolbarNote);
+  toolbar.append(pickerButton, toolbarNote);
 
   const cardsHost = document.createElement("div");
   cardsHost.className = "bay-cards";
@@ -394,6 +389,11 @@ export function createBay(options = {}) {
       cards.set(pid.key, built);
     }
     emptyNote.hidden = pinned.length > 0;
+    // Say what to do next: connect an adapter, or pin a signal.
+    emptyNote.textContent =
+      state.payload && state.payload.source === "none"
+        ? "No adapter connected. Use the adapter button in the status strip to open an ELM327."
+        : "No PID is pinned yet. Open PIDs and pin the signals you watch.";
   }
 
   function updateCard(pid) {
@@ -531,6 +531,10 @@ export function createBay(options = {}) {
     state.signature = structureSignature(payload);
     const summary = summarise(payload);
     toolbarNote.textContent = `${summary.live} live · ${summary.paused} paused · ${summary.stale} stale · ${summary.unsupported} unsupported`;
+    // Four empty boxes are clutter: the grid appears once there is something
+    // to plot, or once a card could be dragged into it.
+    graphsHost.hidden = summary.pinned === 0 && summary.graphSeries === 0;
+    graphsHost.style.display = graphsHost.hidden ? "none" : "";
     pickerButton.setAttribute("aria-expanded", state.pickerOpen ? "true" : "false");
     picker.hidden = !state.pickerOpen;
     pickerButton.textContent = state.pickerOpen ? "Close PID list" : "PIDs";
@@ -576,6 +580,10 @@ export function createBay(options = {}) {
     state.slots = emptySlots(payload);
     const summary = summarise(payload);
     toolbarNote.textContent = `${summary.live} live · ${summary.paused} paused · ${summary.stale} stale · ${summary.unsupported} unsupported`;
+    // Four empty boxes are clutter: the grid appears once there is something
+    // to plot, or once a card could be dragged into it.
+    graphsHost.hidden = summary.pinned === 0 && summary.graphSeries === 0;
+    graphsHost.style.display = graphsHost.hidden ? "none" : "";
     for (const pid of payload.pids || []) {
       if (pid.pinned) updateCard(pid);
     }
@@ -798,11 +806,6 @@ export function createBay(options = {}) {
     render(state.payload || { pids: [], graphs: [] });
   }
 
-  function onHud() {
-    if (onOpenHud) onOpenHud();
-    else root.dispatchEvent(new CustomEvent("tim-open-hud", { bubbles: true }));
-  }
-
   function onSearch(event) {
     state.search = event.target.value || "";
     renderPicker(state.payload || { pids: [] });
@@ -862,7 +865,6 @@ export function createBay(options = {}) {
   wrap.addEventListener("dragstart", onDragStart);
   wrap.addEventListener("dragend", onDragEnd);
   pickerButton.addEventListener("click", onPickerToggle);
-  hudButton.addEventListener("click", onHud);
   searchInput.addEventListener("input", onSearch);
   unsupportedToggle.addEventListener("click", onUnsupportedToggle);
   graphsHost.addEventListener("dragover", onDragOver);
@@ -892,7 +894,6 @@ export function createBay(options = {}) {
     wrap.removeEventListener("dragstart", onDragStart);
     wrap.removeEventListener("dragend", onDragEnd);
     pickerButton.removeEventListener("click", onPickerToggle);
-    hudButton.removeEventListener("click", onHud);
     searchInput.removeEventListener("input", onSearch);
     unsupportedToggle.removeEventListener("click", onUnsupportedToggle);
     graphsHost.removeEventListener("dragover", onDragOver);
@@ -908,9 +909,5 @@ export function createBay(options = {}) {
     wrap.remove();
   }
 
-  function openHud() {
-    onHud();
-  }
-
-  return { update, render, destroy, openHud, element: wrap };
+  return { update, render, destroy, element: wrap };
 }

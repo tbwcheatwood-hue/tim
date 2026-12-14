@@ -101,7 +101,7 @@ export function summarise(payload) {
     pending: (codes.pending || []).length || counts.pending || 0,
     permanent: (codes.permanent || []).length || counts.permanent || 0,
     active: counts.active || 0,
-    mil: payload && payload.mil === true,
+    mil: payload && payload.mil === true ? true : payload && payload.mil === false ? false : null,
     ready: readiness.ready_count || 0,
     notReady: readiness.not_ready_count || 0,
     notSupported: readiness.not_supported_count || 0,
@@ -219,7 +219,7 @@ export function createDiagnose({ root, deviceId, fetchJson, onError, onStartTree
   function renderSummary(payload) {
     const counts = summarise(payload);
     const bits = [];
-    bits.push(counts.mil ? "MIL on" : "MIL off");
+    bits.push(counts.mil === null ? "MIL unknown" : counts.mil ? "MIL on" : "MIL off");
     bits.push(`${counts.stored} stored`);
     bits.push(`${counts.pending} pending`);
     bits.push(`${counts.permanent} permanent`);

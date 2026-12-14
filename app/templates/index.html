@@ -4,9 +4,6 @@
 <main class="library">
   <h1>Telemetry and Interface Module (T.I.M.)</h1>
   <p class="muted">Local device library, service manuals, and the shop-floor copilot. Nothing leaves this machine.</p>
-  <div class="row">
-    <button id="load-demo" class="tactile copper" type="button">Load driveway demo</button>
-  </div>
   <section class="device-grid" aria-label="Devices">
     {% for device in devices %}
     <article class="device-card">
@@ -18,7 +15,7 @@
       </div>
     </article>
     {% else %}
-    <p>No devices yet. Create one or load the driveway demo.</p>
+    <p>No devices yet. Create one below.</p>
     {% endfor %}
   </section>
   <h2>New device</h2>
@@ -38,16 +35,6 @@
   </form>
 </main>
 <script>
-  document.getElementById("load-demo").addEventListener("click", async () => {
-    let data = null;
-    try {
-      const response = await fetch("/api/demo/seed", { method: "POST" });
-      data = response.ok ? await response.json() : null;
-    } catch (error) {
-      data = null;
-    }
-    location.href = (data && data.hud_path) || "/";
-  });
   document.getElementById("create-device").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target;
