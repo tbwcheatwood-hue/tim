@@ -30,6 +30,8 @@ powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
 
 That creates **T.I.M.** on the Desktop and in the Start Menu. The icon is the check-engine lamp (`tim.ico`).
 
+To update later, run `powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1`. It closes T.I.M., pulls the latest GitHub changes, and reinstalls the app in one step. `-CheckOnly` shows the plan and changes nothing.
+
 Reinstall the shortcut, menu entry, and icon after moving the checkout:
 
 ```bash
