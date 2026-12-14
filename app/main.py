@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -47,6 +48,7 @@ from app.services.extensions.voice import (
     transcribe_bytes,
 )
 from app.services.features import probe
+from app.services import fuel_map as fuel_map_service
 from app.services.garage_bus import bus
 from app.services.manual_service import ingest_pdf, manual_path, reindex_device, reindex_manual
 from app.services.obd_catalog import catalog_payload
@@ -88,8 +90,10 @@ app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
 
 class DeviceIn(BaseModel):
-    name: str
+    name: str = ""
     kind: str = "vehicle"
+    nickname: str | None = None
+    fuel_type: str | None = None
     year: int | None = None
     make: str | None = None
     model: str | None = None
@@ -101,6 +105,8 @@ class DeviceIn(BaseModel):
 class DevicePatch(BaseModel):
     name: str | None = None
     kind: str | None = None
+    nickname: str | None = None
+    fuel_type: str | None = None
     year: int | None = None
     make: str | None = None
     model: str | None = None
@@ -367,7 +373,18 @@ def api_devices():
 
 @app.post("/api/devices")
 def api_create_device(body: DeviceIn):
-    return db.create_device(**body.model_dump())
+    payload = body.model_dump()
+    nickname = (payload.get("nickname") or "").strip() or None
+    identity = " ".join(
+        str(part).strip() for part in (payload.get("year"), payload.get("make"), payload.get("model")) if part
+    )
+    name = (payload.get("name") or "").strip() or identity or nickname or ""
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the vehicle a nickname or a year, make and model")
+    payload.update({"name": name, "nickname": nickname})
+    fuel = (payload.get("fuel_type") or "").strip().lower() or None
+    payload["fuel_type"] = fuel
+    return db.create_device(**payload)
 
 
 @app.get("/api/devices/{device_id}")
@@ -380,6 +397,7 @@ def api_device(device_id: int):
         "specs": db.list_specs(device_id),
         "hotspots": db.list_hotspots(device_id),
         "model3d": vehicle_model_payload(device_id),
+        "vehicle_match": _vehicle_match(device_id),
         "telemetry": manager.get(device_id).state() if manager.get(device_id) else {"running": False},
     }
 
@@ -822,6 +840,15 @@ class PinIn(BaseModel):
 @app.post("/api/devices/{device_id}/telemetry/record/start")
 def api_record_start(device_id: int, body: RecordIn | None = None):
     device = _device_or_404(device_id)
+    match = _vehicle_match(device_id)
+    if match["state"] == "mismatch":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The connected vehicle does not match this profile. "
+                f"{match['reason']} Start a session on the right profile first."
+            ),
+        )
     notes = (body.notes if body else "") or f"Recording for {device['name']}"
     return start_recording(device_id, notes)
 
@@ -1219,6 +1246,56 @@ CONSOLE_ALLOWLIST = {
 }
 
 
+def _vehicle_label(device_id: int) -> dict:
+    """The selected profile, for the status strip."""
+    device = db.get_device(device_id) or {}
+    return {
+        "id": device.get("id"),
+        "name": device.get("name"),
+        "nickname": device.get("nickname"),
+        "fuel_type": device.get("fuel_type"),
+        "label": (device.get("nickname") or device.get("name") or "Vehicle"),
+    }
+
+
+def _vehicle_match(device_id: int) -> dict:
+    """Compares the profile VIN with the VIN the adapter reports, when it does."""
+    vehicle = db.get_vehicle(device_id) or {}
+    profile_vin = str(vehicle.get("vin") or "").strip().upper()
+    session = manager.get(device_id)
+    state = session.state() if session else {}
+    live_vin = str((state.get("adapter") or {}).get("vin") or "").strip().upper()
+    if not profile_vin:
+        return {
+            "state": "no-profile-vin",
+            "reason": "This profile has no VIN, so a match cannot be checked.",
+            "profile_vin": None,
+            "connected_vin": live_vin or None,
+        }
+    if not live_vin:
+        return {
+            "state": "unknown",
+            "reason": "The adapter does not report a VIN, so a match cannot be checked.",
+            "profile_vin": profile_vin,
+            "connected_vin": None,
+        }
+    if live_vin == profile_vin:
+        return {"state": "match", "reason": "The connected VIN matches this profile.",
+                "profile_vin": profile_vin, "connected_vin": live_vin}
+    return {
+        "state": "mismatch",
+        "reason": "The adapter reports a different VIN.",
+        "profile_vin": profile_vin,
+        "connected_vin": live_vin,
+    }
+
+
+@app.get("/api/devices/{device_id}/vehicle-match")
+def api_vehicle_match(device_id: int):
+    _device_or_404(device_id)
+    return _vehicle_match(device_id)
+
+
 def _bay_payload(device_id: int) -> dict:
     """One payload for the Bay workspace: catalogue, live values, states."""
     session = manager.get(device_id)
@@ -1283,6 +1360,8 @@ def _bay_payload(device_id: int) -> dict:
         "power": power,
         "pids": rows,
         "graphs": graphs,
+        "vehicle": _vehicle_label(device_id),
+        "vehicle_match": _vehicle_match(device_id),
     }
 
 
@@ -1380,6 +1459,276 @@ async def api_vin_decode(body: VinIn):
         "note": note,
     }
     return {"ok": True, "vin": vin, "decoded": decoded, "source": "nhtsa-vpic", "note": note}
+
+
+# ---------------------------------------------------------- fuel map lab ----
+#
+# Offline, review only. Nothing here can write to a vehicle: a map is imported,
+# analysed from recorded samples, and copied into a draft revision that a person
+# accepts or rejects cell by cell.
+
+
+class CellDecisionIn(BaseModel):
+    r: int = Field(ge=0, le=255)
+    c: int = Field(ge=0, le=255)
+    action: str = Field(pattern="^(accept|reject|undo)$")
+
+
+class RevisionSaveIn(BaseModel):
+    label: str = Field(default="", max_length=120)
+
+
+def _map_or_404(map_id: int) -> dict:
+    row = db.get_tune_map(map_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Fuel map not found")
+    return row
+
+
+def _revision_or_404(revision_id: int) -> dict:
+    row = db.get_tune_revision(revision_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Revision not found")
+    return row
+
+
+def _revision_payload(revision: dict) -> dict:
+    map_row = _map_or_404(revision["map_id"])
+    baseline = map_row["cells"]
+    cells = revision["cells"]
+    delta: list[list[float]] = []
+    changes = 0
+    for row_index, row in enumerate(cells):
+        out_row = []
+        for column, value in enumerate(row):
+            base = baseline[row_index][column]
+            diff = round(float(value) - float(base), 4)
+            out_row.append(diff)
+            if abs(diff) > 1e-9:
+                changes += 1
+        delta.append(out_row)
+    export_doc = fuel_map_service.export_payload(map_row, revision)
+    # The review table also shows a rejected cell: the value is back at the
+    # baseline, but the reviewer must still be able to undo that decision.
+    changes = list(export_doc["changes"])
+    seen = {(item["r"], item["c"]) for item in changes}
+    for key, decision in revision["decisions"].items():
+        if decision.get("status") != "rejected":
+            continue
+        try:
+            row_index, column = (int(part) for part in key.split("-"))
+        except ValueError:
+            continue
+        if (row_index, column) in seen:
+            continue
+        changes.append({
+            "r": row_index, "c": column,
+            "rpm": decision.get("rpm"), "load": decision.get("load"),
+            "old": decision.get("baseline"), "new": baseline[row_index][column],
+            "delta_pct": 0.0, "decision": "rejected",
+            "evidence": decision.get("evidence"), "reason": decision.get("reason"),
+        })
+    changes.sort(key=lambda item: (item["r"], item["c"]))
+    out = dict(revision)
+    out.update({"baseline": baseline, "delta": delta,
+                # `changes` is the list the review table renders; the count sits
+                # beside it so a badge never has to walk the list.
+                "changes": changes, "change_count": len(export_doc["changes"]),
+                "rpm_bins": map_row["rpm_bins"], "load_bins": map_row["load_bins"],
+                "units": map_row["units"], "calibration_id": map_row["calibration_id"],
+                "baseline_sha256": map_row["sha256"]})
+    return out
+
+
+def _ai_region_note(analysis: dict, map_row: dict) -> str | None:
+    """Asks the local model what to look at. It never supplies a number."""
+    proposed = [cell for cell in analysis["cells"] if cell["state"] == "proposed"]
+    if not proposed:
+        return None
+    regions = ", ".join(
+        f"{int(cell['rpm'])} rpm / {cell['load']:g}% load ({cell['delta_pct']:+.1f}%)"
+        for cell in proposed[:8]
+    )
+    context = (
+        f"Map {map_row['name']} for calibration {map_row['calibration_id']} "
+        f"({map_row['units']}). {analysis['summary']['samples']} log samples. "
+        f"Regions the rule layer proposed: {regions}. "
+        f"Cells held back: {analysis['summary']['held']}."
+    )
+    question = (
+        "In at most four short sentences, say which of these regions deserve a tuner's "
+        "attention and what to check first. Do not give numbers or values. Do not say the "
+        "tune is safe."
+    )
+    try:
+        return ai_manager.ask(question, context)
+    except Exception:  # noqa: BLE001 -- the model is optional
+        return None
+
+
+@app.get("/api/devices/{device_id}/maps")
+def api_maps(device_id: int):
+    _device_or_404(device_id)
+    maps = db.list_tune_maps(device_id)
+    out = []
+    for row in maps:
+        logs = db.list_tune_logs(row["id"])
+        out.append({
+            "id": row["id"], "name": row["name"], "format": row["format"],
+            "calibration_id": row["calibration_id"], "ecu": row["ecu"],
+            "units": row["units"], "value": row["value_name"],
+            "rpm_bins": row["rpm_bins"], "load_bins": row["load_bins"],
+            "rows": row["rows"], "cols": row["cols"], "logs": len(logs),
+            "revisions": len(db.list_tune_revisions(row["id"])),
+            "sha256": row["sha256"], "created_at": row["created_at"],
+            "limits": row["limits"],
+        })
+    return {"device_id": device_id, "maps": out}
+
+
+@app.post("/api/devices/{device_id}/maps")
+async def api_import_map(device_id: int, file: UploadFile = File(...), name: str = Form("")):
+    _device_or_404(device_id)
+    data = await _read_upload(file, 4 * 1024 * 1024, "map file")
+    try:
+        definition = fuel_map_service.parse_definition(data, fallback_name=file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if name.strip():
+        definition["name"] = name.strip()[:120]
+    row = db.add_tune_map(device_id, {
+        "name": definition["name"],
+        "format": definition["format"],
+        "calibration_id": definition["calibration_id"],
+        "ecu": definition["ecu"],
+        "units": definition["units"],
+        "value_name": definition["value"],
+        "rpm_bins": definition["rpm_bins"],
+        "load_bins": definition["load_bins"],
+        "cells": definition["cells"],
+        "limits": definition["limits"],
+        "definition": definition,
+        "sha256": fuel_map_service.definition_hash(definition),
+    })
+    return {"ok": True, "map": row}
+
+
+@app.get("/api/maps/{map_id}")
+def api_map(map_id: int):
+    row = _map_or_404(map_id)
+    return {
+        "map": row,
+        "logs": db.list_tune_logs(map_id),
+        "revisions": db.list_tune_revisions(map_id),
+        "format_doc": fuel_map_service.MAP_DOC,
+        "log_columns": list(fuel_map_service.LOG_COLUMNS),
+    }
+
+
+@app.delete("/api/maps/{map_id}")
+def api_delete_map(map_id: int):
+    _map_or_404(map_id)
+    db.delete_tune_map(map_id)
+    return {"ok": True}
+
+
+@app.post("/api/maps/{map_id}/logs")
+async def api_map_log(map_id: int, file: UploadFile = File(...)):
+    row = _map_or_404(map_id)
+    data = await _read_upload(file, 24 * 1024 * 1024, "log file")
+    try:
+        samples = fuel_map_service.parse_log(data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    log_row = db.add_tune_log(map_id, row["device_id"], file.filename or "log.csv", len(samples), samples)
+    coverage = fuel_map_service.coverage_grid(row["rpm_bins"], row["load_bins"], samples)
+    return {"ok": True, "log": log_row, "coverage": coverage}
+
+
+@app.post("/api/maps/{map_id}/analyse")
+def api_map_analyse(map_id: int):
+    row = _map_or_404(map_id)
+    samples = db.tune_samples(map_id)
+    analysis = fuel_map_service.analyse(row["definition"] or {
+        "calibration_id": row["calibration_id"], "ecu": row["ecu"], "units": row["units"],
+        "rpm_bins": row["rpm_bins"], "load_bins": row["load_bins"], "cells": row["cells"],
+        "limits": row["limits"],
+    }, samples)
+    if analysis["summary"]["samples"] == 0:
+        analysis["blocked_reason"] = analysis["blocked_reason"] or (
+            "No log is attached to this map, so there is nothing to compare against."
+        )
+    analysis["ai_note"] = _ai_region_note(analysis, row)
+    analysis["log_rows"] = analysis["summary"]["samples"]
+    analysis["has_logs"] = bool(db.list_tune_logs(map_id))
+    return {"ok": True, "analysis": analysis}
+
+
+@app.post("/api/maps/{map_id}/draft")
+def api_map_draft(map_id: int):
+    row = _map_or_404(map_id)
+    definition = row["definition"] or {
+        "calibration_id": row["calibration_id"], "ecu": row["ecu"], "units": row["units"],
+        "rpm_bins": row["rpm_bins"], "load_bins": row["load_bins"], "cells": row["cells"],
+        "limits": row["limits"],
+    }
+    samples = db.tune_samples(map_id)
+    analysis = fuel_map_service.analyse(definition, samples)
+    if analysis["summary"]["samples"] == 0:
+        analysis["blocked_reason"] = analysis["blocked_reason"] or (
+            "No log is attached to this map, so nothing may change."
+        )
+    ai_note = _ai_region_note(analysis, row)
+    draft = fuel_map_service.build_draft(definition, analysis, ai_note)
+    revision = db.add_tune_revision(
+        map_id, row["device_id"], draft["cells"], draft["decisions"], [],
+        {**analysis, "blocked_reason": analysis["blocked_reason"]}, ai_note,
+        label=f"Draft {row['name']}",
+    )
+    return {"ok": True, "revision": _revision_payload(revision)}
+
+
+@app.get("/api/revisions/{revision_id}")
+def api_revision(revision_id: int):
+    return {"revision": _revision_payload(_revision_or_404(revision_id))}
+
+
+@app.post("/api/revisions/{revision_id}/cells")
+def api_revision_cell(revision_id: int, body: CellDecisionIn):
+    revision = _revision_or_404(revision_id)
+    if revision["state"] == "saved":
+        raise HTTPException(status_code=409, detail="This revision is saved. Undo it by making a new draft")
+    map_row = _map_or_404(revision["map_id"])
+    try:
+        cells, decisions, history = fuel_map_service.decide(
+            revision, map_row["cells"], body.r, body.c, body.action
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    updated = db.update_tune_revision(revision_id, {
+        "cells": json.dumps(cells),
+        "decisions_json": json.dumps(decisions),
+        "history_json": json.dumps(history),
+    })
+    return {"ok": True, "revision": _revision_payload(updated)}
+
+
+@app.post("/api/revisions/{revision_id}/save")
+def api_revision_save(revision_id: int, body: RevisionSaveIn):
+    _revision_or_404(revision_id)
+    label = body.label.strip()[:120]
+    fields: dict = {"state": "saved"}
+    if label:
+        fields["label"] = label
+    updated = db.update_tune_revision(revision_id, fields)
+    return {"ok": True, "revision": _revision_payload(updated)}
+
+
+@app.get("/api/revisions/{revision_id}/export")
+def api_revision_export(revision_id: int):
+    revision = _revision_or_404(revision_id)
+    map_row = _map_or_404(revision["map_id"])
+    return {"ok": True, "export": fuel_map_service.export_payload(map_row, revision)}
 
 
 @app.get("/sw.js")

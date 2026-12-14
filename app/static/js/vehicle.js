@@ -98,6 +98,20 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     busy: false,
     message: "",
     tone: "info",
+    // Add-vehicle flow: the form works with no VIN at all, and a decoded VIN
+    // only fills the form after an explicit review step.
+    addOpen: false,
+    addBusy: false,
+    addSuggestion: null,
+    add: {
+      nickname: "",
+      year: "",
+      make: "",
+      model: "",
+      engine_code: "",
+      fuel_type: "petrol",
+      vin: "",
+    },
   };
   let replayTimer = null;
   let mounted = false;
@@ -166,6 +180,100 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     return wrap;
   }
 
+  function emptyAdd() {
+    return {
+      nickname: "",
+      year: "",
+      make: "",
+      model: "",
+      engine_code: "",
+      fuel_type: "petrol",
+      vin: "",
+    };
+  }
+
+  function addInput(labelText, name, options = {}) {
+    const wrap = el("label", "veh-field");
+    wrap.append(el("span", "veh-field-label", labelText));
+    const input = document.createElement("input");
+    input.type = options.type || "text";
+    input.name = name;
+    input.autocomplete = "off";
+    input.inputMode = options.inputMode || "text";
+    if (options.placeholder) input.placeholder = options.placeholder;
+    if (options.maxLength) input.maxLength = options.maxLength;
+    input.addEventListener("input", () => updateAdd(name, input.value), { signal });
+    wrap.append(input);
+    nodes[`add_${name}`] = input;
+    return wrap;
+  }
+
+  function fuelField() {
+    const wrap = el("label", "veh-field");
+    wrap.append(el("span", "veh-field-label", "Fuel type"));
+    const select = document.createElement("select");
+    select.name = "fuel_type";
+    [
+      ["petrol", "Petrol"],
+      ["diesel", "Diesel"],
+      ["hybrid", "Hybrid"],
+      ["electric", "Electric"],
+      ["other", "Other"],
+    ].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.append(option);
+    });
+    select.value = state.add.fuel_type || "petrol";
+    select.addEventListener("change", () => updateAdd("fuel_type", select.value), { signal });
+    nodes.add_fuel_type = select;
+    wrap.append(select);
+    return wrap;
+  }
+
+  /** Readable label for a new vehicle: identity first, nickname as fallback. */
+  function addName(add) {
+    const identity = [add.year, add.make, add.model]
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+      .join(" ");
+    return identity || String(add.nickname || "").trim() || "New vehicle";
+  }
+
+  function updateAdd(name, value) {
+    state.add = { ...state.add, [name]: value };
+    renderAddSaveState();
+  }
+
+  function renderAddInputs() {
+    ["nickname", "year", "make", "model", "engine_code", "vin"].forEach((name) => {
+      const input = nodes[`add_${name}`];
+      if (!input) return;
+      input.value = state.add[name] === null || state.add[name] === undefined ? "" : String(state.add[name]);
+    });
+    if (nodes.add_fuel_type) nodes.add_fuel_type.value = state.add.fuel_type || "petrol";
+  }
+
+  /**
+   * The create button is primary once there is something to save, and a VIN
+   * decode only counts after the review step; typed details always count.
+   */
+  function renderAddSaveState() {
+    if (!nodes.addSave) return;
+    const add = state.add;
+    const typed = Boolean(
+      String(add.nickname || "").trim() ||
+        String(add.year || "").trim() ||
+        String(add.make || "").trim() ||
+        String(add.model || "").trim(),
+    );
+    const reviewed = Boolean(state.addSuggestion && state.addSuggestion.applied);
+    nodes.addSave.disabled = state.addBusy || !(typed || reviewed);
+    nodes.addSave.classList.toggle("veh-primary", typed || reviewed);
+    nodes.addSave.classList.toggle("veh-secondary", !(typed || reviewed));
+  }
+
   /* ------------------------------------------------------------- build ---- */
 
   function build() {
@@ -179,6 +287,69 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     nodes.message.setAttribute("aria-live", "polite");
     header.append(nodes.message);
     root.append(header);
+
+    /* Add vehicle ------------------------------------------------------- */
+    // The big target sits directly under the title, so it is visible without
+    // scrolling on a phone or a shop tablet.
+    nodes.addBar = el("div", "veh-actions veh-add-bar");
+    nodes.addButton = button("+ Add Vehicle", "veh-primary veh-add-button", () => setAddOpen(!state.addOpen));
+    nodes.addButton.setAttribute("aria-expanded", "false");
+    nodes.addButton.setAttribute("aria-controls", "veh-add-panel");
+    nodes.addButton.style.minHeight = "56px";
+    nodes.addButton.style.width = "100%";
+    nodes.addButton.style.fontSize = "1.05rem";
+    nodes.addBar.append(nodes.addButton);
+    root.append(nodes.addBar);
+
+    nodes.addPanel = el("section", "veh-card veh-add-panel");
+    nodes.addPanel.id = "veh-add-panel";
+    nodes.addPanel.hidden = true;
+    nodes.addPanel.append(el("h3", "veh-card-title", "Add vehicle"));
+    nodes.addPanel.append(
+      el(
+        "p",
+        "veh-hint",
+        "Type the details yourself. A VIN is optional: a VIN decode is a suggestion, not proof of what the car supports.",
+      ),
+    );
+
+    const addGrid = el("div", "veh-grid");
+    addGrid.append(
+      addInput("Nickname", "nickname", { placeholder: "Daily driver" }),
+      addInput("Year", "year", { inputMode: "numeric", maxLength: 4 }),
+      addInput("Make", "make", { placeholder: "Honda" }),
+      addInput("Model", "model", { placeholder: "CR-V" }),
+      addInput("Engine code", "engine_code", { placeholder: "B20B" }),
+      fuelField(),
+    );
+    nodes.addPanel.append(addGrid);
+
+    const addVinRow = el("div", "veh-row veh-vin-row");
+    const addVinField = addInput("VIN (optional)", "vin", { maxLength: 17, placeholder: "17 characters" });
+    addVinField.classList.add("veh-vin-field");
+    addVinRow.append(addVinField);
+    nodes.addDecode = button("Look up with NHTSA vPIC", "veh-secondary", () => decodeAddVin());
+    addVinRow.append(nodes.addDecode);
+    nodes.addPanel.append(addVinRow);
+
+    nodes.addReview = el("div", "veh-suggestion");
+    nodes.addReview.hidden = true;
+    nodes.addPanel.append(nodes.addReview);
+
+    const addActions = el("div", "veh-actions");
+    nodes.addSave = button("Create vehicle", "veh-secondary", () => saveAdd());
+    nodes.addSave.disabled = true;
+    nodes.addCancel = button("Cancel", "veh-secondary", () => setAddOpen(false));
+    addActions.append(nodes.addSave, nodes.addCancel);
+    nodes.addPanel.append(addActions);
+    nodes.addPanel.append(
+      el(
+        "p",
+        "veh-note",
+        "A VIN match does not establish ECU or calibration compatibility. Each vehicle keeps its own adapters, signals, manuals, logs and tune revisions.",
+      ),
+    );
+    root.append(nodes.addPanel);
 
     /* Switcher ---------------------------------------------------------- */
     const switchCard = el("section", "veh-card");
@@ -364,12 +535,62 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     });
   }
 
+  function renderAddReview() {
+    if (!nodes.addReview) return;
+    nodes.addReview.textContent = "";
+    const suggestion = state.addSuggestion;
+    if (!suggestion) {
+      nodes.addReview.hidden = true;
+      return;
+    }
+    nodes.addReview.hidden = false;
+    nodes.addReview.append(el("p", "veh-suggestion-title", "Check these values"));
+    const list = el("dl", "veh-suggestion-list");
+    [
+      ["Year", suggestion.year],
+      ["Make", suggestion.make],
+      ["Model", suggestion.model],
+      ["Engine", suggestion.engine],
+    ].forEach(([label, value]) => {
+      if (!value) return;
+      list.append(el("dt", null, label), el("dd", null, value));
+    });
+    nodes.addReview.append(list);
+    if (suggestion.note) nodes.addReview.append(el("p", "veh-note", suggestion.note));
+    nodes.addReview.append(
+      el(
+        "p",
+        "veh-note",
+        "A VIN match does not prove ECU or calibration compatibility. Review the values, then create the vehicle.",
+      ),
+    );
+    const row = el("div", "veh-row");
+    row.append(
+      button("Use these values", "veh-primary", () => applyAddSuggestion()),
+      button("Discard", "veh-secondary", () => discardAddSuggestion()),
+    );
+    nodes.addReview.append(row);
+  }
+
+  function renderAddPanel() {
+    if (!nodes.addPanel) return;
+    nodes.addPanel.hidden = !state.addOpen;
+    if (nodes.addButton) {
+      nodes.addButton.setAttribute("aria-expanded", state.addOpen ? "true" : "false");
+      nodes.addButton.textContent = state.addOpen ? "Close add vehicle" : "+ Add Vehicle";
+    }
+    renderAddSaveState();
+  }
+
   function renderAll() {
     renderSwitcher();
     renderVehicle();
     renderSuggestion();
     renderReplay();
     renderRecordings();
+    renderAddPanel();
+    renderAddReview();
+    renderAddSaveState();
   }
 
   /* ------------------------------------------------------------ actions ---- */
@@ -489,6 +710,121 @@ export function createVehicle({ root, deviceId, fetchJson, onError, onSwitchDevi
     } finally {
       state.busy = false;
       nodes.decode.disabled = false;
+    }
+  }
+
+  function setAddOpen(open) {
+    state.addOpen = Boolean(open);
+    if (!state.addOpen) {
+      state.addSuggestion = null;
+      renderAddReview();
+    }
+    renderAddPanel();
+    if (state.addOpen && nodes.add_nickname) nodes.add_nickname.focus();
+  }
+
+  function applyAddSuggestion() {
+    const suggestion = state.addSuggestion;
+    if (!suggestion) return;
+    // Only fill what the user has not typed: a decode never overwrites a
+    // hand-entered detail.
+    const next = { ...state.add };
+    if (!String(next.year || "").trim() && suggestion.year) next.year = suggestion.year;
+    if (!String(next.make || "").trim() && suggestion.make) next.make = suggestion.make;
+    if (!String(next.model || "").trim() && suggestion.model) next.model = suggestion.model;
+    if (!String(next.engine_code || "").trim() && suggestion.engine) next.engine_code = suggestion.engine;
+    state.add = next;
+    state.addSuggestion = { ...suggestion, applied: true };
+    state.addOpen = true;
+    renderAddInputs();
+    renderAddReview();
+    renderAddPanel();
+    setMessage("Values copied into the form. Check them, then create the vehicle.", "info");
+  }
+
+  function discardAddSuggestion() {
+    state.addSuggestion = null;
+    renderAddReview();
+    renderAddPanel();
+    setMessage("Suggestion discarded. Manual entry still works.", "info");
+  }
+
+  async function decodeAddVin() {
+    const vin = String(state.add.vin || "").trim().toUpperCase();
+    if (vin.length !== 17) {
+      setMessage("A VIN has 17 characters. Type it first, or keep the manual details.", "warn");
+      return;
+    }
+    if (state.addBusy) return;
+    state.addBusy = true;
+    if (nodes.addDecode) nodes.addDecode.disabled = true;
+    setMessage("Asking NHTSA vPIC…", "info");
+    try {
+      const payload = await request("/api/vin/decode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vin }),
+      });
+      if (!payload || !payload.ok || !payload.decoded) {
+        state.addSuggestion = null;
+        renderAddReview();
+        renderAddPanel();
+        setMessage((payload && payload.note) || "The VIN could not be decoded. Manual entry still works.", "warn");
+        return;
+      }
+      state.addSuggestion = decodeSuggestion(payload.decoded);
+      state.addSuggestion.note = payload.note || state.addSuggestion.note;
+      renderAddReview();
+      setMessage(payload.note || "Review the decoded values before you create the vehicle.", "info");
+    } catch (error) {
+      state.addSuggestion = null;
+      renderAddReview();
+      report(error, "The VIN lookup failed. Manual entry still works.");
+    } finally {
+      state.addBusy = false;
+      if (nodes.addDecode) nodes.addDecode.disabled = false;
+    }
+  }
+
+  async function saveAdd() {
+    if (state.addBusy) return;
+    const add = state.add;
+    const name = addName(add);
+    state.addBusy = true;
+    if (nodes.addSave) nodes.addSave.disabled = true;
+    setMessage("Creating the vehicle…", "info");
+    try {
+      const body = {
+        name,
+        kind: "vehicle",
+        nickname: String(add.nickname || "").trim() || null,
+        year: String(add.year || "").trim() ? Number(add.year) || null : null,
+        make: String(add.make || "").trim() || null,
+        model: String(add.model || "").trim() || null,
+        engine_code: String(add.engine_code || "").trim() || null,
+        fuel_type: add.fuel_type || "petrol",
+      };
+      const created = await request("/api/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!created || !created.id) throw new Error("The vehicle was created without an id.");
+      state.devices = [...state.devices.filter((device) => Number(device.id) !== Number(created.id)), created];
+      renderSwitcher();
+      state.add = emptyAdd();
+      state.addSuggestion = null;
+      renderAddInputs();
+      renderAddReview();
+      setAddOpen(false);
+      setMessage(`${created.nickname || created.name} added. Its logs, manuals and maps stay separate.`, "ok");
+      if (typeof onSwitchDevice === "function") onSwitchDevice(Number(created.id));
+    } catch (error) {
+      report(error, "The vehicle could not be created.");
+      renderAddSaveState();
+    } finally {
+      state.addBusy = false;
+      renderAddSaveState();
     }
   }
 

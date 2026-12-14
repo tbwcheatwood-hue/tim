@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS devices (
     make TEXT,
     model TEXT,
     engine_code TEXT,
+    nickname TEXT,
+    fuel_type TEXT,
     notes TEXT DEFAULT '',
     model3d_id TEXT NOT NULL DEFAULT 'inline4_engine',
     custom_model TEXT,
@@ -209,6 +211,48 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- A baseline fuel map is immutable: cells are written once at import and never
+-- updated. Edits live in tune_revisions, which are copies.
+CREATE TABLE IF NOT EXISTS tune_maps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    format TEXT NOT NULL,
+    calibration_id TEXT NOT NULL,
+    ecu TEXT NOT NULL DEFAULT '',
+    units TEXT NOT NULL,
+    value_name TEXT NOT NULL DEFAULT '',
+    rpm_bins TEXT NOT NULL,
+    load_bins TEXT NOT NULL,
+    cells TEXT NOT NULL,
+    limits_json TEXT NOT NULL DEFAULT '{}',
+    definition_json TEXT NOT NULL DEFAULT '{}',
+    sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tune_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    map_id INTEGER NOT NULL REFERENCES tune_maps(id) ON DELETE CASCADE,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    rows INTEGER NOT NULL DEFAULT 0,
+    samples_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tune_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    map_id INTEGER NOT NULL REFERENCES tune_maps(id) ON DELETE CASCADE,
+    device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    label TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'draft',
+    cells TEXT NOT NULL,
+    decisions_json TEXT NOT NULL DEFAULT '{}',
+    history_json TEXT NOT NULL DEFAULT '[]',
+    analysis_json TEXT NOT NULL DEFAULT '{}',
+    ai_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 # Indexes are a separate script because some of them sit on columns that an
@@ -223,6 +267,9 @@ CREATE INDEX IF NOT EXISTS idx_dtc_events_vehicle ON dtc_events(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_vehicle_specs_vehicle ON vehicle_specs(vehicle_id);
 CREATE INDEX IF NOT EXISTS idx_telemetry_sessions_device ON telemetry_sessions(device_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_device ON chunks(device_id, manual_id);
+CREATE INDEX IF NOT EXISTS idx_tune_maps_device ON tune_maps(device_id);
+CREATE INDEX IF NOT EXISTS idx_tune_logs_map ON tune_logs(map_id);
+CREATE INDEX IF NOT EXISTS idx_tune_revisions_map ON tune_revisions(map_id);
 CREATE INDEX IF NOT EXISTS idx_voice_log_device ON voice_audit_log(device_id, id);
 CREATE INDEX IF NOT EXISTS idx_dtc_events_session ON dtc_events(session_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_device ON telemetry_snapshots(device_id);
@@ -348,6 +395,11 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Additive, idempotent upgrades for databases created by an older build."""
+    device_cols = _columns(conn, "devices")
+    for column in ("nickname", "fuel_type"):
+        if column not in device_cols:
+            conn.execute(f"ALTER TABLE devices ADD COLUMN {column} TEXT")
+
     page_cols = _columns(conn, "manual_pages")
     for column, ddl in (
         ("vehicle_id", "INTEGER"),
@@ -454,13 +506,15 @@ def create_device(
     engine_code: str | None = None,
     notes: str = "",
     model3d_id: str | None = None,
+    nickname: str | None = None,
+    fuel_type: str | None = None,
 ) -> dict:
     if not model3d_id:
         model3d_id = {"home": "home_plumbing_hvac", "brake": "brake_suspension"}.get(kind, "inline4_engine")
     device_id = _run(
-        """INSERT INTO devices (name, kind, year, make, model, engine_code, notes, model3d_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (name, kind, year, make, model, engine_code, notes, model3d_id, now()),
+        """INSERT INTO devices (name, kind, year, make, model, engine_code, nickname, fuel_type, notes, model3d_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (name, kind, year, make, model, engine_code, nickname, fuel_type, notes, model3d_id, now()),
     )
     from app.services.vehicle import seed_default_hotspots
 
@@ -480,7 +534,10 @@ def get_device(device_id: int) -> dict | None:
 
 
 def update_device(device_id: int, fields: dict[str, Any]) -> dict | None:
-    allowed = {"name", "kind", "year", "make", "model", "engine_code", "notes", "model3d_id", "custom_model"}
+    allowed = {
+        "name", "kind", "year", "make", "model", "engine_code", "nickname",
+        "fuel_type", "notes", "model3d_id", "custom_model",
+    }
     sets = []
     params: list[Any] = []
     for key, value in fields.items():
@@ -1308,3 +1365,148 @@ def get_setting(key: str, default: str | None = None) -> str | None:
 def all_settings() -> dict[str, str]:
     rows = _rows("SELECT key, value FROM settings")
     return {row["key"]: row["value"] for row in rows}
+
+
+# ------------------------------------------------------------- fuel maps ----
+#
+# A baseline map is written once. Revisions are separate rows and are the only
+# thing an edit can touch, so the imported file always stays the reference.
+
+def _tune_map_row(row: dict) -> dict:
+    out = dict(row)
+    for column in ("rpm_bins", "load_bins", "cells", "limits_json", "definition_json"):
+        key = "limits" if column == "limits_json" else "definition" if column == "definition_json" else column
+        out[key] = _json_field(out.pop(column, None), [] if key in {"rpm_bins", "load_bins", "cells"} else {})
+    out["rows"] = len(out["cells"])
+    out["cols"] = len(out["cells"][0]) if out["cells"] else 0
+    return out
+
+
+def add_tune_map(device_id: int, fields: dict) -> dict:
+    map_id = _run(
+        """INSERT INTO tune_maps
+           (device_id, name, format, calibration_id, ecu, units, value_name,
+            rpm_bins, load_bins, cells, limits_json, definition_json, sha256, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            device_id,
+            fields["name"],
+            fields["format"],
+            fields["calibration_id"],
+            fields.get("ecu") or "",
+            fields["units"],
+            fields.get("value_name") or "",
+            json.dumps(fields["rpm_bins"]),
+            json.dumps(fields["load_bins"]),
+            json.dumps(fields["cells"]),
+            json.dumps(fields.get("limits") or {}),
+            json.dumps(fields.get("definition") or {}),
+            fields["sha256"],
+            now(),
+        ),
+    )
+    return get_tune_map(map_id)
+
+
+def list_tune_maps(device_id: int) -> list[dict]:
+    return [_tune_map_row(row) for row in _rows("SELECT * FROM tune_maps WHERE device_id = ? ORDER BY id DESC", (device_id,))]
+
+
+def get_tune_map(map_id: int) -> dict | None:
+    rows = _rows("SELECT * FROM tune_maps WHERE id = ?", (map_id,))
+    return _tune_map_row(rows[0]) if rows else None
+
+
+def delete_tune_map(map_id: int) -> None:
+    _run("DELETE FROM tune_maps WHERE id = ?", (map_id,))
+
+
+def add_tune_log(map_id: int, device_id: int, filename: str, rows: int, samples: list) -> dict:
+    log_id = _run(
+        """INSERT INTO tune_logs (map_id, device_id, filename, rows, samples_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (map_id, device_id, filename, rows, json.dumps(samples), now()),
+    )
+    rows_out = _rows("SELECT * FROM tune_logs WHERE id = ?", (log_id,))
+    return _tune_log_row(rows_out[0])
+
+
+def _tune_log_row(row: dict) -> dict:
+    out = dict(row)
+    out["samples"] = _json_field(out.pop("samples_json", None), [])
+    return out
+
+
+def list_tune_logs(map_id: int) -> list[dict]:
+    rows = _rows("SELECT * FROM tune_logs WHERE map_id = ? ORDER BY id", (map_id,))
+    out = []
+    for row in rows:
+        item = _tune_log_row(row)
+        # The grid view needs the samples; the list view does not.
+        item.pop("samples", None)
+        out.append(item)
+    return out
+
+
+def tune_samples(map_id: int) -> list[dict]:
+    samples: list[dict] = []
+    for row in _rows("SELECT samples_json FROM tune_logs WHERE map_id = ? ORDER BY id", (map_id,)):
+        samples.extend(_json_field(row["samples_json"], []))
+    return samples
+
+
+def _revision_row(row: dict) -> dict:
+    out = dict(row)
+    out["cells"] = _json_field(out.pop("cells", None), [])
+    out["decisions"] = _json_field(out.pop("decisions_json", None), {})
+    out["history"] = _json_field(out.pop("history_json", None), [])
+    out["analysis"] = _json_field(out.pop("analysis_json", None), {})
+    return out
+
+
+def add_tune_revision(map_id: int, device_id: int, cells: list, decisions: dict, history: list,
+                      analysis: dict, ai_note: str | None, label: str = "") -> dict:
+    revision_id = _run(
+        """INSERT INTO tune_revisions
+           (map_id, device_id, label, state, cells, decisions_json, history_json,
+            analysis_json, ai_note, created_at, updated_at)
+           VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)""",
+        (map_id, device_id, label, json.dumps(cells), json.dumps(decisions),
+         json.dumps(history), json.dumps(analysis), ai_note, now(), now()),
+    )
+    return get_tune_revision(revision_id)
+
+
+def get_tune_revision(revision_id: int) -> dict | None:
+    rows = _rows("SELECT * FROM tune_revisions WHERE id = ?", (revision_id,))
+    return _revision_row(rows[0]) if rows else None
+
+
+def list_tune_revisions(map_id: int) -> list[dict]:
+    rows = _rows(
+        "SELECT id, map_id, device_id, label, state, analysis_json, ai_note, created_at, updated_at "
+        "FROM tune_revisions WHERE map_id = ? ORDER BY id DESC",
+        (map_id,),
+    )
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["analysis"] = _json_field(item.pop("analysis_json", None), {})
+        out.append(item)
+    return out
+
+
+def update_tune_revision(revision_id: int, fields: dict) -> dict:
+    allowed = {"label", "state", "cells", "decisions_json", "history_json", "analysis_json", "ai_note"}
+    sets, params = [], []
+    for key, value in fields.items():
+        if key not in allowed:
+            continue
+        sets.append(f"{key} = ?")
+        params.append(value)
+    if sets:
+        sets.append("updated_at = ?")
+        params.append(now())
+        params.append(revision_id)
+        _run(f"UPDATE tune_revisions SET {', '.join(sets)} WHERE id = ?", tuple(params))
+    return get_tune_revision(revision_id)

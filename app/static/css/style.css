@@ -287,6 +287,19 @@ body.hud-mode .lab-overlay { display: none; }
 .chip[data-tone="warn"] { border-color: #a8791f; color: #ffcf70; }
 .chip[data-tone="info"] { border-color: #3d6ea6; color: #9cc7ff; }
 .chip[data-tone="disconnected"] { border-color: #8a3b3b; color: #ff9b9b; }
+/* One-line page banners, e.g. a connected vehicle that does not match the
+   selected profile. Amber means caution, never a claim that all is well. */
+.banner {
+  margin: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid #a8791f;
+  border-left-width: 6px;
+  border-radius: 8px;
+  background: #21180a;
+  color: #ffcf70;
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
 .chip-dot { width: 10px; height: 10px; border-radius: 50%; background: #6f7d45; }
 #adapter-chip[data-state="live"] .chip-dot { background: #3fbf7f; }
 #adapter-chip[data-state="demo"] .chip-dot { background: #3d8bfd; }
@@ -325,6 +338,8 @@ body.hud-mode .lab-overlay { display: none; }
 .workspaces { padding: 0 0 24px; }
 .workspace { padding: 10px; }
 .workspace[hidden] { display: none; }
+/* `.shell` sets display: grid, which beats the user-agent [hidden] rule. */
+.shell[hidden], .lab-mode-nav[hidden] { display: none; }
 .diagnose-actions { flex-wrap: wrap; gap: 8px; padding: 8px 0; }
 
 .adapter-dialog {

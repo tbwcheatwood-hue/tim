@@ -9,6 +9,7 @@
 import { createBay } from "/static/js/bay.js";
 import { createDiagnose } from "/static/js/diagnose.js";
 import { createVehicle } from "/static/js/vehicle.js";
+import { createFuelMap } from "/static/js/fuelmap.js";
 
 const body = document.body;
 const deviceId = body.dataset.deviceId || "";
@@ -125,6 +126,20 @@ function updateStrip(payload) {
     const paused = Boolean(power.paused_by_voltage);
     powerChip.hidden = !paused;
     if (paused) powerChip.textContent = power.reason || "Polling paused to slow battery drain";
+  }
+
+  // The profile this page belongs to. A known mismatch blocks recordings on the
+  // server as well: a log must not land in the wrong vehicle's history.
+  const vehicle = payload.vehicle || {};
+  if (vehicle.label) setChip("vehicle-chip", vehicle.label, "muted");
+  const match = payload.vehicle_match || {};
+  const banner = byId("vehicle-mismatch");
+  if (banner) {
+    const mismatch = match.state === "mismatch";
+    banner.hidden = !mismatch;
+    if (mismatch) {
+      banner.textContent = `${match.reason} Recording is blocked until you switch to the matching profile.`;
+    }
   }
 }
 
@@ -263,6 +278,31 @@ const vehicle = createVehicle({
   },
 });
 
+const fuelmap = createFuelMap({
+  root: byId("fuelmap-root"),
+  deviceId,
+  fetchJson,
+  onError: (error) => note(error.message || String(error)),
+});
+
+function showLabMode(mode) {
+  const fuel = mode === "fuelmap";
+  const shell = byId("lab-shell-3d");
+  if (shell) shell.hidden = fuel;
+  const root = byId("fuelmap-root");
+  if (root) root.hidden = !fuel;
+  document.querySelectorAll("[data-lab-mode]").forEach((button) => {
+    const on = button.dataset.labMode === mode;
+    button.setAttribute("aria-selected", on ? "true" : "false");
+    button.classList.toggle("active", on);
+  });
+  if (fuel) {
+    fuelmap.refresh();
+  } else {
+    window.dispatchEvent(new Event("resize"));
+  }
+}
+
 let ticking = false;
 
 async function tick() {
@@ -286,6 +326,9 @@ function bindShell() {
     button.addEventListener("click", () => showWorkspace(button.dataset.workspace, { focus: true }));
   });
   window.addEventListener("hashchange", () => showWorkspace(readHash()));
+  document.querySelectorAll("[data-lab-mode]").forEach((button) => {
+    button.addEventListener("click", () => showLabMode(button.dataset.labMode));
+  });
 
   const adapterChip = byId("adapter-chip");
   const dialog = byId("adapter-dialog");

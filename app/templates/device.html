@@ -4,6 +4,7 @@
   <link rel="stylesheet" href="/static/css/bay.css">
   <link rel="stylesheet" href="/static/css/diagnose.css">
   <link rel="stylesheet" href="/static/css/vehicle.css">
+  <link rel="stylesheet" href="/static/css/fuelmap.css">
 {% endblock %}
 {% block body_attrs %}data-device-id="{{ device.id }}" data-model="{{ device.model3d_id }}" data-custom="{{ device.custom_model or '' }}" data-hud="{{ 1 if hud else 0 }}"{% endblock %}
 {% block body %}
@@ -13,6 +14,7 @@
     <span id="adapter-text">Adapter</span>
   </button>
   <span id="source-chip" class="chip muted" title="Where the numbers come from">No source</span>
+  <span id="vehicle-chip" class="chip muted" title="Selected vehicle profile">{{ device.nickname or device.name }}</span>
   <span id="voltage-chip" class="chip muted">Voltage —</span>
   <span id="power-chip" class="chip warn" hidden></span>
   <button id="ptt" class="chip ptt" type="button" aria-pressed="false" aria-describedby="voice-state">Hold to talk</button>
@@ -21,6 +23,7 @@
   <span id="record-timer" class="chip muted" aria-live="off">00:00</span>
   <button id="hud-toggle" class="chip copper" type="button">Launch T.I.M. HUD</button>
 </div>
+<p id="vehicle-mismatch" class="banner warn" role="status" hidden></p>
 
 <nav id="workspace-nav" class="workspace-nav" role="tablist" aria-label="Workspaces">
   <button type="button" role="tab" data-workspace="bay" aria-selected="true" aria-controls="ws-bay">Bay</button>
@@ -45,7 +48,11 @@
   </section>
 
   <section id="ws-lab" class="workspace" data-workspace-panel="lab" role="tabpanel" aria-label="Lab and manual" hidden>
-    <div class="shell lab-shell">
+    <div class="workspace-nav lab-mode-nav" role="tablist" aria-label="Lab mode">
+      <button type="button" role="tab" id="lab-mode-3d" data-lab-mode="3d" aria-selected="true" aria-controls="lab-shell-3d" class="active">3D &amp; manual</button>
+      <button type="button" role="tab" id="lab-mode-fuelmap" data-lab-mode="fuelmap" aria-selected="false" aria-controls="fuelmap-root">Fuel map lab</button>
+    </div>
+    <div class="shell lab-shell" id="lab-shell-3d" role="tabpanel" aria-label="3D and manual">
       <section class="stage">
         <div class="stage-bar">
           <button class="tactile" type="button" data-view="solid">Solid</button>
@@ -196,6 +203,9 @@
     <button class="tactile lav" type="submit">Save binding</button>
   </form>
 </aside>
+    </div>
+    <div id="fuelmap-root" class="fuelmap-workspace" role="tabpanel" aria-label="Fuel map lab" hidden></div>
+  </section>
 <script type="importmap">
 { "imports": { "three": "/static/vendor/three/three.module.min.js" } }
 </script>
