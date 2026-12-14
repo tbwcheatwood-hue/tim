@@ -1,7 +1,9 @@
-"""Part hotspot CRUD, spec binding, and DTC-to-mesh mapping."""
+"""Part hotspots, spec binding, FTS5 deep links, pins, and DTC-to-mesh mapping."""
 
+import pytest
 from fpdf import FPDF
 
+from app import db
 from app.services.dtc_dictionary import DTC_MESH_MAP
 
 
@@ -11,11 +13,33 @@ def _device(client):
     return response.json()["id"]
 
 
+def _write_lines(pdf: FPDF, lines: tuple[str, ...] | list[str]) -> None:
+    for line in lines:
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 8, line, new_x="LMARGIN", new_y="NEXT")
+
+
 def _pdf(text: str) -> bytes:
     pdf = FPDF()
     pdf.add_page()
     pdf.set_font("Helvetica", size=14)
-    pdf.multi_cell(0, 8, text)
+    _write_lines(pdf, [text])
+    return bytes(pdf.output())
+
+
+def _manual_pdf() -> bytes:
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=12)
+    _write_lines(
+        pdf,
+        (
+            "Cylinder Head",
+            "Cylinder head bolt torque: 63 Nm. Tighten in sequence.",
+            "Lubrication",
+            "Engine oil capacity: 3.8 L with filter.",
+        ),
+    )
     return bytes(pdf.output())
 
 
@@ -68,3 +92,71 @@ def test_spec_and_manual_binding(client):
     assert query.status_code == 200
     assert query.json()["results"]
     assert query.json()["results"][0]["page_num"] == 1
+
+
+def test_fts_search_extracts_spec_sheet_and_pins(client):
+    device_id = _device(client)
+    upload = client.post(
+        f"/api/devices/{device_id}/manuals",
+        files={"file": ("service.pdf", _manual_pdf(), "application/pdf")},
+    )
+    assert upload.status_code == 200
+    manual_id = upload.json()["id"]
+
+    search = client.get(f"/api/devices/{device_id}/search", params={"q": "cylinder head torque"})
+    assert search.status_code == 200
+    hits = search.json()["results"]
+    assert hits
+    best = hits[0]
+    assert best["page_num"] == 1
+    assert best["manual_id"] == manual_id
+    assert f"/viewer/{device_id}?manual={manual_id}&page=1" in best["deep_link"]
+    assert "q=" in best["deep_link"]
+    if db.has_fts5():
+        assert "<mark>" in best["snippet"]
+        assert best["section_heading"]
+
+    sheet = client.get(f"/api/devices/{device_id}/spec-sheet").json()["specs"]
+    torque = [row for row in sheet if row["spec_value"] == "63"]
+    assert torque, sheet
+    assert torque[0]["unit"] in {"Nm", "N.m"}
+    assert torque[0]["manual_page"] == 1
+    assert torque[0]["part_3d_id"] == "cylinder_head"
+    capacity = [row for row in sheet if row["spec_value"] == "3.8"]
+    assert capacity
+    assert capacity[0]["manual_page"] == 1
+
+    filtered = client.get(f"/api/devices/{device_id}/spec-sheet", params={"category": "torque"}).json()["specs"]
+    assert filtered and all(row["category"] == "torque" for row in filtered)
+
+    lookup = client.get(f"/api/devices/{device_id}/spec-lookup", params={"q": "cylinder head"}).json()["specs"]
+    assert lookup
+
+    pin = client.post(
+        f"/api/devices/{device_id}/pins",
+        json={"manual_id": manual_id, "page_num": 1, "label": "head bolts"},
+    )
+    assert pin.status_code == 200
+    assert pin.json()["page_num"] == 1
+    pins = client.get(f"/api/devices/{device_id}/pins").json()["pins"]
+    assert len(pins) == 1
+    pinned = client.get(f"/api/devices/{device_id}/pins/search", params={"q": "oil"}).json()["results"]
+    assert pinned[0]["pinned"] is True
+    assert pinned[0]["manual_id"] == manual_id
+    removed = client.delete(f"/api/manual-pins/{pins[0]['id']}")
+    assert removed.status_code == 200
+    assert client.get(f"/api/devices/{device_id}/pins").json()["pins"] == []
+
+    reindex = client.post(f"/api/devices/{device_id}/manuals/reindex")
+    assert reindex.status_code == 200
+    assert reindex.json()["manuals"] == 1
+    assert reindex.json()["pages"] >= 1
+    if db.has_fts5():
+        assert reindex.json()["fts"] is True
+
+    if not db.has_fts5():
+        pytest.skip("this SQLite build has no FTS5 module, LIKE fallback was used")
+
+    viewer = client.get(f"/viewer/{device_id}", params={"manual": manual_id, "page": 1, "q": "torque"})
+    assert viewer.status_code == 200
+    assert "torque" in viewer.text

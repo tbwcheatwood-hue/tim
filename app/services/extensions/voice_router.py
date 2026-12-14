@@ -270,6 +270,7 @@ def route(text: str) -> dict:
                 "spec_query": mesh.replace("_", " "),
                 "scene": scene,
                 "manual": {"type": "manual_sync", "action": "open", "page": None, "highlight": mesh.replace("_", " ")},
+                "lab3d": {"type": "lab3d", "command": "focus", "part_id": mesh, "explode": 0.45},
             },
         }
 

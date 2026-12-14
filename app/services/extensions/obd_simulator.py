@@ -89,14 +89,16 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
     dtcs: list[str] = []
 
     if scenario in {"vacuum_leak_p0171", "vacuum_leak"}:
-        ceiling = 22.0 if scenario == "vacuum_leak_p0171" else 18.0
-        floor = 16.0 if scenario == "vacuum_leak_p0171" else 14.0
+        # The showcase id leans on the learned trim (+18.5 / +17.2); the HIL id
+        # matches its brief exactly: STFT about +18%, LTFT about +14% at idle.
+        idle_stft = 18.5 if scenario == "vacuum_leak_p0171" else 18.0
+        idle_ltft = 17.2 if scenario == "vacuum_leak_p0171" else 14.0
         if load < 0.25:
-            stft = ceiling - 3.5 + 1.1 * math.sin(t * 2.0)
-            ltft = floor + 3.2 + 0.5 * math.sin(t * 0.7)
+            stft = idle_stft + 1.1 * math.sin(t * 2.0)
+            ltft = idle_ltft + 0.5 * math.sin(t * 0.7)
         else:
-            stft = ceiling - 3.5 - 16.0 * load
-            ltft = floor + 3.2 - 10.0 * load
+            stft = idle_stft - 16.0 * load
+            ltft = idle_ltft - 10.0 * load
         rpm += 90.0 * (1.0 - load)
         o2 = 0.22 if math.sin(2 * math.pi * 1.1 * t) >= -0.2 else 0.62
         dtcs = ["P0171"]
@@ -149,7 +151,8 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
     elif scenario == "adapter_drop":
         # Engine data stays nominal; the session layer drops the link itself.
         pass
-    elif scenario != "normal":
+    elif scenario not in {"normal", "healthy_idle"}:
+        # healthy_idle and normal use the baseline curve computed above.
         raise ValueError(f"Unhandled scenario: {scenario}")
 
     o2 = _clamp(o2, 0.02, 0.98)

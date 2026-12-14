@@ -929,6 +929,7 @@ def api_maintenance_create(device_id: int, body: LedgerIn):
     fields = body.model_dump()
     if not (fields.get("work_performed") or fields.get("note")):
         raise HTTPException(status_code=400, detail="Describe the work performed")
+    fields["parts_json"] = fields.pop("parts", [])
     entry = db.add_maintenance_entry(device_id, fields)
     return {"entry": entry, "ledger": maintenance_entry_payload(device_id)}
 

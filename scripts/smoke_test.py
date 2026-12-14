@@ -26,6 +26,7 @@ REQUIRED = [
     "/static/js/lab3d.js",
     "/static/js/lab3d_models.js",
     "/static/js/device-extensions.js",
+    "/static/js/manual-pane.js",
     "/static/vendor/three/three.module.min.js",
     "/static/vendor/three/OrbitControls.js",
     "/static/vendor/three/GLTFLoader.js",
@@ -35,6 +36,26 @@ REQUIRED = [
     "/static/icons/icon-192.png",
     "/sw.js",
 ]
+
+
+def _pdf() -> bytes:
+    from fpdf import FPDF
+
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=12)
+    for line in ("Cylinder Head", "Cylinder head bolt torque: 63 Nm.", "Engine oil capacity: 3.8 L."):
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 8, line, new_x="LMARGIN", new_y="NEXT")
+    return bytes(pdf.output())
+
+
+def _json(client, method: str, path: str, **kwargs):
+    response = client.request(method, path, **kwargs)
+    assert response.status_code == 200, f"{method} {path} -> {response.status_code}: {response.text[:200]}"
+    body = response.json()
+    assert body is not None, f"{method} {path} returned no JSON"
+    return body
 
 
 def main() -> None:
@@ -50,20 +71,89 @@ def main() -> None:
         for path in REQUIRED:
             response = client.get(path)
             assert response.status_code == 200, path
+
         created = client.post("/api/devices", json={"name": "smoke", "kind": "vehicle", "year": 1998, "make": "Honda", "model": "CR-V"})
         assert created.status_code == 200
         device_id = created.json()["id"]
         page = client.get(f"/devices/{device_id}")
         assert page.status_code == 200
         assert "Launch T.I.M. HUD" in page.text
+
         with client.websocket_connect(f"/ws/garage/{device_id}") as socket:
+            snapshot = socket.receive_json()
+            assert snapshot["type"] == "garage_state", snapshot.get("type")
+            assert snapshot["device_id"] == device_id
             started = client.post(
                 f"/api/devices/{device_id}/telemetry/start",
                 json={"mode": "simulator", "scenario": "healthy_idle"},
             )
             assert started.status_code == 200
-            message = socket.receive_json()
-            assert message["type"] in {"telemetry_tick", "dtc_alert", "scene_command", "voice_state"}
+            kinds = set()
+            for _ in range(12):
+                kinds.add(socket.receive_json()["type"])
+            assert "telemetry_tick" in kinds, kinds
+
+        # HIL scenarios and telemetry recording.
+        assert _json(client, "GET", "/api/obd/sim/scenarios")
+        assert _json(client, "POST", "/api/obd/sim/scenario", json={"scenario": "vacuum_leak", "device_id": device_id})
+        assert _json(client, "POST", f"/api/devices/{device_id}/telemetry/record/start", json={"notes": "smoke"})["recording"] is True
+        assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/record/status")["recording"] is True
+        assert _json(client, "POST", f"/api/devices/{device_id}/telemetry/record/stop")["recording"] is False
+        assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/recordings")
+        assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/state")["running"] is True
+        assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/anomalies")
+        assert _json(client, "GET", f"/api/devices/{device_id}/telemetry/events")
+        assert _json(client, "POST", f"/api/devices/{device_id}/telemetry/replay/control", json={"action": "stop"})
+
+        # Manuals: FTS search, spec sheet, pins, reindex.
+        upload = client.post(
+            f"/api/devices/{device_id}/manuals",
+            files={"file": ("service.pdf", _pdf(), "application/pdf")},
+        )
+        assert upload.status_code == 200, upload.text[:200]
+        manual_id = upload.json()["id"]
+        hits = _json(client, "GET", f"/api/devices/{device_id}/search", params={"q": "cylinder head torque"})["results"]
+        assert hits, "FTS search returned no hits"
+        assert hits[0]["deep_link"].startswith(f"/viewer/{device_id}?")
+        sheet = _json(client, "GET", f"/api/devices/{device_id}/spec-sheet")["specs"]
+        assert sheet, "spec sheet is empty"
+        assert any(row["spec_value"] == "63" for row in sheet)
+        assert _json(client, "GET", f"/api/devices/{device_id}/spec-lookup", params={"q": "cylinder"})
+        pin = _json(client, "POST", f"/api/devices/{device_id}/pins", json={"manual_id": manual_id, "page_num": 1, "label": "head"})
+        assert _json(client, "GET", f"/api/devices/{device_id}/pins")["pins"]
+        assert _json(client, "DELETE", f"/api/manual-pins/{pin['id']}")["ok"] is True
+        assert _json(client, "POST", f"/api/devices/{device_id}/manuals/reindex")["manuals"] == 1
+        viewer = client.get(f"/viewer/{device_id}", params={"manual": manual_id, "page": 1, "q": "torque"})
+        assert viewer.status_code == 200
+        assert "torque" in viewer.text
+
+        # Ledger, intervals, diagnostic tree, local LLM health.
+        ledger = _json(
+            client,
+            "POST",
+            f"/api/devices/{device_id}/maintenance/entries",
+            json={"work_performed": "oil change", "mileage": 120000, "category": "engine", "cost": 40.0},
+        )
+        entry_id = ledger["entry"]["id"]
+        assert _json(client, "GET", f"/api/devices/{device_id}/maintenance")["totals"]["count"] == 1
+        assert _json(client, "PATCH", f"/api/maintenance/{entry_id}", json={"cost": 45.0})["cost"] == 45.0
+        intervals = _json(
+            client,
+            "POST",
+            f"/api/devices/{device_id}/intervals",
+            json={"task_name": "oil change", "interval_miles": 5000, "last_mileage": 100000},
+        )
+        assert intervals["intervals"][0]["status"] == "overdue"
+        assert _json(client, "GET", f"/api/devices/{device_id}/intervals")
+        tree = _json(client, "POST", f"/api/devices/{device_id}/diagnostic/tree", json={"code": "P0171"})
+        assert tree["step"]["step_id"]
+        assert _json(client, "POST", f"/api/devices/{device_id}/diagnostic/tree/advance", json={"action": "next"})
+        assert _json(client, "GET", f"/api/devices/{device_id}/diagnostic/tree")["code"] == "P0171"
+        assert _json(client, "DELETE", f"/api/devices/{device_id}/diagnostic/tree")["status"] == "stopped"
+        health = _json(client, "POST", "/api/llm/health")
+        assert health["endpoints"], health
+        assert _json(client, "GET", "/api/llm/endpoints")["endpoints"]
+
     print("smoke ok")
 
 

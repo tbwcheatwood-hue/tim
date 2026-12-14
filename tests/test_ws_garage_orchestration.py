@@ -1,4 +1,11 @@
-"""Garage WebSocket broadcasts telemetry, auto-explode, and manual sync."""
+"""Garage WebSocket broadcasts telemetry, state snapshots, and tool commands."""
+
+import asyncio
+
+from app import db
+from app.services import runtime
+from app.services.garage_bus import bus
+from app.services.orchestrator import run_tool
 
 
 def _device(client) -> int:
@@ -7,22 +14,29 @@ def _device(client) -> int:
     return response.json()["id"]
 
 
-def _collect(socket, limit=12):
+def _collect_without_snapshot(socket, limit=12):
+    """Reads up to ``limit`` messages, skipping the garage_state snapshot."""
     messages = []
     for _ in range(limit):
-        messages.append(socket.receive_json())
+        message = socket.receive_json()
+        if message.get("type") == "garage_state":
+            continue
+        messages.append(message)
     return messages
 
 
 def test_tick_dtc_and_scene_command(client):
     device_id = _device(client)
     with client.websocket_connect(f"/ws/garage/{device_id}") as socket:
+        snapshot = socket.receive_json()
+        assert snapshot["type"] == "garage_state"
+        assert snapshot["active_vehicle"]["id"] == device_id
         started = client.post(
             f"/api/devices/{device_id}/telemetry/start",
             json={"mode": "simulator", "scenario": "vacuum_leak_p0171"},
         )
         assert started.status_code == 200
-        messages = _collect(socket)
+        messages = _collect_without_snapshot(socket)
     kinds = {message["type"] for message in messages}
     assert "telemetry_tick" in kinds
     assert "dtc_alert" in kinds
@@ -43,7 +57,78 @@ def test_manual_sync_over_websocket(client):
             json={"text": "open manual page 42"},
         )
         assert response.status_code == 200
-        messages = _collect(socket, limit=3)
+        messages = _collect_without_snapshot(socket, limit=4)
     manual = next(message for message in messages if message["type"] == "manual_sync")
     assert manual["page"] == 42
     assert manual["action"] == "open"
+
+
+def test_two_clients_share_the_same_stream_and_late_joiners_get_a_snapshot(client):
+    device_id = _device(client)
+    with client.websocket_connect(f"/ws/garage/{device_id}") as first:
+        with client.websocket_connect(f"/ws/garage/{device_id}") as second:
+            assert first.receive_json()["type"] == "garage_state"
+            assert second.receive_json()["type"] == "garage_state"
+            started = client.post(
+                f"/api/devices/{device_id}/telemetry/start",
+                json={"mode": "simulator", "scenario": "vacuum_leak"},
+            )
+            assert started.status_code == 200
+            first_kinds = {message["type"] for message in _collect_without_snapshot(first, limit=8)}
+            second_kinds = {message["type"] for message in _collect_without_snapshot(second, limit=8)}
+        assert "telemetry_tick" in first_kinds
+        assert "telemetry_tick" in second_kinds
+
+        # A phone that joins mid-session is mirrored immediately.
+        with client.websocket_connect(f"/ws/garage/{device_id}") as late:
+            snapshot = late.receive_json()
+    assert snapshot["type"] == "garage_state"
+    assert snapshot["live_pids"], snapshot
+    assert "P0171" in snapshot["active_dtcs"]
+    assert snapshot["source_mode"] == "simulator"
+    assert bus.state(device_id)["active_vehicle"]["id"] == device_id
+
+
+def test_tool_calls_publish_lab_and_manual_commands():
+    db.reset_db()
+
+    async def scenario():
+        runtime.set_loop(asyncio.get_running_loop())
+        device_id = db.create_device("Tools", "vehicle")["id"]
+        seen: list = []
+
+        def listen(_device_id, message):
+            seen.append(message)
+
+        bus.add_listener(listen)
+        try:
+            focus = await run_tool(
+                device_id,
+                "focus_3d_part",
+                {"part_id": "maf_sensor", "explode": True, "fault_level": "critical"},
+            )
+            manual = await run_tool(
+                device_id,
+                "open_manual_page",
+                {"manual_id": "1", "page_num": 42, "highlight_term": "torque"},
+            )
+            dtcs = await run_tool(device_id, "get_active_dtcs", {})
+            pids = await run_tool(device_id, "get_live_pids", {"pids": ["rpm"]})
+        finally:
+            bus.remove_listener(listen)
+
+        assert focus["ok"] is True
+        assert manual["ok"] is True
+        assert dtcs["ok"] is True
+        assert pids["ok"] is True
+        lab = next(message for message in seen if message["type"] == "lab3d.command")
+        assert lab["part_id"] == "maf_sensor"
+        assert lab["explode"] is True
+        assert lab["fault_level"] == "critical"
+        opened = next(message for message in seen if message["type"] == "manual_sync")
+        assert opened["page"] == 42
+        assert opened["highlight"] == "torque"
+        unknown = await run_tool(device_id, "no_such_tool", {})
+        assert unknown["ok"] is False
+
+    asyncio.run(scenario())
