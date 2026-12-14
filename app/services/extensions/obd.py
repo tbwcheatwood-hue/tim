@@ -10,6 +10,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 from app.config import settings
+from app.services import runtime
 from app.services.diagnostic_service import scene_for_dtcs
 from app.services.extensions.obd_simulator import PID_KEYS, SCENARIOS, DrivewaySimulator
 from app.services.garage_bus import bus
@@ -311,6 +312,7 @@ class OBDSession:
         }
         self._last_dtcs: tuple | None = None
         self._cursor = 0
+        self._link_ticks = 0
         self._retries = 0
         self._ticks = 0
 
@@ -414,9 +416,16 @@ class OBDSession:
             "source_mode": self.mode,
             "connected": True,
         }
+        if self._link_dropped():
+            self._link_ticks += 1
+            return await self._publish_link_drop(sample["captured_at"])
+        self.connected = True
+        self.last_error = None
         self.latest = sample
         self.ring.append(sample)
         self._ticks += 1
+        self._link_ticks += 1
+        observe(self.device_id, sample)
         await bus.publish(
             self.device_id,
             {"type": "telemetry_tick", "device_id": self.device_id, "session_id": self.session_id, **sample},
@@ -450,6 +459,36 @@ class OBDSession:
                     },
                 )
         return True
+
+    def _link_dropped(self) -> bool:
+        """adapter_drop windows: six ticks out of every forty lose the link."""
+        return (
+            self.mode == "simulator"
+            and self.sim.scenario == "adapter_drop"
+            and 8 <= (self._link_ticks % 40) < 14
+        )
+
+    async def _publish_link_drop(self, captured_at: str) -> bool:
+        """The engine keeps running while the ELM327 link is gone. Send nothing
+        but an honest disconnected tick: no new data, no ring entry, no DTC churn."""
+        self.connected = False
+        self.last_error = "ELM327 link dropped"
+        payload = {
+            "type": "telemetry_tick",
+            "device_id": self.device_id,
+            "session_id": self.session_id,
+            "captured_at": captured_at,
+            "pids": self.latest.get("pids") or {},
+            "dtcs": list(self.latest.get("dtcs") or []),
+            "pending_dtcs": [],
+            "scenario": "adapter_drop",
+            "source_mode": self.mode,
+            "connected": False,
+            "error": self.last_error,
+        }
+        self.latest = payload
+        await bus.publish(self.device_id, payload)
+        return False
 
     async def loop(self) -> None:
         while self.running:
@@ -516,8 +555,468 @@ class OBDSession:
             "error": self.last_error,
             "ring_samples": len(self.ring),
             "latest": self.latest,
+            "recording": recording_status(self.device_id),
+            "replay": replay_status(self.device_id),
             "scenarios": SCENARIOS,
         }
+
+
+# ------------------------------------------------------- session recorder ----
+#
+# Recording is separate from the live poll loop: the poller owns the session it
+# created, the recorder only appends rows to it. Every sample that reaches the
+# ring buffer also reaches the recorder, which batches (ts, pid, value) rows so
+# the write rate never throttles the 8 Hz poll.
+
+def _publish_nowait(device_id: int, payload: dict) -> None:
+    """Publishes from sync or async code without owning a loop."""
+    coro = _safe_publish(device_id, payload)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        loop.create_task(coro)
+        return
+    runtime.schedule(coro)
+
+
+async def _safe_publish(device_id: int, payload: dict) -> None:
+    try:
+        await bus.publish(int(device_id), payload)
+    except Exception:
+        # A closed room or a shutting-down loop must never fail a recording.
+        pass
+
+
+class TelemetryRecorder:
+    """Writes live samples into telemetry_samples and code transitions into dtc_events."""
+
+    def __init__(self) -> None:
+        self.active = False
+        self.device_id: int | None = None
+        self.session_id: int | None = None
+        self.notes = ""
+        self.samples_written = 0
+        self.started_at: float | None = None
+        self.error: str | None = None
+        self._owns_session = False
+        self._buffer: list[tuple[float, str, float | None]] = []
+        self._last_dtcs: set[str] = set()
+        self._last_flush = 0.0
+
+    # -- lifecycle -------------------------------------------------------
+
+    def start(self, vehicle_id: int, notes: str = "") -> dict:
+        from app import db
+
+        if self.active:
+            self.stop()
+        session = manager.get(vehicle_id)
+        session_id = getattr(session, "session_id", None)
+        owns = session_id is None
+        if owns:
+            session_id = db.create_session(int(vehicle_id), "recording", {"notes": notes}, notes)
+        else:
+            db.set_session_notes(int(session_id), notes)
+        self.active = True
+        self.device_id = int(vehicle_id)
+        self.session_id = int(session_id)
+        self.notes = notes or ""
+        self.samples_written = db.count_telemetry_samples(self.session_id) if not owns else 0
+        self.started_at = time.time()
+        self.error = None
+        self._owns_session = owns
+        self._buffer = []
+        self._last_dtcs = set()
+        self._last_flush = self.started_at
+        self._publish(recording=True)
+        return self.status()
+
+    def stop(self) -> dict:
+        if self.active:
+            self.flush()
+        device_id = self.device_id
+        payload = {
+            "recording": False,
+            "device_id": device_id,
+            "session_id": self.session_id,
+            "samples": self.samples_written,
+            "notes": self.notes,
+            "source": "recording",
+        }
+        if device_id is not None:
+            self._publish(recording=False, device=device_id)
+        self.active = False
+        self.device_id = None
+        self.session_id = None
+        self.started_at = None
+        self._owns_session = False
+        self._buffer = []
+        self._last_dtcs = set()
+        return payload
+
+    def status(self, device_id: int | None = None) -> dict:
+        if device_id is not None and self.device_id is not None and int(device_id) != self.device_id:
+            return {
+                "recording": False,
+                "device_id": int(device_id),
+                "session_id": None,
+                "samples": 0,
+                "buffered": 0,
+                "notes": "",
+                "started_at": None,
+                "source": "recording",
+            }
+        return {
+            "recording": bool(self.active),
+            "device_id": self.device_id if self.device_id is not None else device_id,
+            "session_id": self.session_id,
+            "samples": self.samples_written,
+            "buffered": len(self._buffer),
+            "notes": self.notes,
+            "started_at": (
+                datetime.fromtimestamp(self.started_at, timezone.utc).isoformat(timespec="seconds")
+                if self.started_at is not None
+                else None
+            ),
+            "source": "recording",
+        }
+
+    # -- sampling --------------------------------------------------------
+
+    def observe(self, device_id: int, sample: dict) -> None:
+        if not self.active or self.device_id is None or int(device_id) != self.device_id:
+            return
+        ts = time.time()
+        pids = sample.get("pids") or {}
+        for pid, value in pids.items():
+            if value is None:
+                continue
+            try:
+                self._buffer.append((ts, str(pid), float(value)))
+            except (TypeError, ValueError):
+                continue
+        self._track_dtcs(sample, ts, pids)
+        if (
+            len(self._buffer) >= settings.record_sample_batch
+            or (ts - self._last_flush) >= settings.record_flush_seconds
+        ):
+            self.flush()
+
+    def _track_dtcs(self, sample: dict, ts: float, pids: dict) -> None:
+        from app import db
+
+        if self.session_id is None or self.device_id is None:
+            return
+        current = {str(code).upper() for code in (sample.get("dtcs") or [])}
+        added = current - self._last_dtcs
+        cleared = self._last_dtcs - current
+        if not added and not cleared:
+            return
+        freeze = {key: value for key, value in pids.items() if value is not None}
+        freeze["captured_at"] = sample.get("captured_at")
+        for code in sorted(added):
+            db.add_dtc_event(self.session_id, self.device_id, code, "active", freeze, ts)
+        for code in sorted(cleared):
+            db.add_dtc_event(self.session_id, self.device_id, code, "cleared", freeze, ts)
+        self._last_dtcs = current
+
+    def flush(self) -> int:
+        from app import db
+
+        if not self._buffer or self.session_id is None:
+            self._last_flush = time.time()
+            return 0
+        batch = self._buffer
+        self._buffer = []
+        try:
+            written = db.add_telemetry_samples(self.session_id, batch)
+        except Exception as exc:  # noqa: BLE001 -- keep polling, report honestly
+            self.error = str(exc)
+            self._last_flush = time.time()
+            return 0
+        self.samples_written += written
+        self._last_flush = time.time()
+        if self.active:
+            self._publish(recording=True)
+        return written
+
+    def _publish(self, recording: bool, device: int | None = None) -> None:
+        device_id = device if device is not None else self.device_id
+        if device_id is None:
+            return
+        _publish_nowait(device_id, {
+            "type": "recording_state",
+            "device_id": int(device_id),
+            "session_id": self.session_id,
+            "recording": recording,
+            "samples": self.samples_written,
+        })
+
+
+recorder = TelemetryRecorder()
+
+
+def start_recording(vehicle_id: int, notes: str = "") -> dict:
+    """Starts recording live telemetry for one vehicle."""
+    return recorder.start(vehicle_id, notes)
+
+
+def stop_recording() -> dict:
+    """Flushes and stops the active recording. Safe to call when idle."""
+    return recorder.stop()
+
+
+def recording_status(device_id: int | None = None) -> dict:
+    """Current recorder state. Read-only, no I/O."""
+    return recorder.status(device_id)
+
+
+def observe(device_id: int, sample: dict) -> None:
+    """Feeds one live sample to the recorder (no-op when not recording)."""
+    recorder.observe(device_id, sample)
+
+
+# ---------------------------------------------------------------- replay ----
+
+
+class ReplayController:
+    def __init__(self) -> None:
+        self.device_id: int | None = None
+        self.session_id: int | None = None
+        self.speed = 1.0
+        self.position = 0.0
+        self.start_position = 0.0
+        self.paused = False
+        self.finished = False
+        self.active = False
+        self.error: str | None = None
+        self.ticks = 0
+        self.task: asyncio.Task | None = None
+        self.stop_requested = False
+
+
+_replays: dict[int, ReplayController] = {}
+
+
+async def _wait_if_paused(controller: ReplayController) -> None:
+    while controller.paused and not controller.stop_requested:
+        await asyncio.sleep(0.05)
+
+
+async def _sleep_responsive(controller: ReplayController, delay: float) -> None:
+    remaining = delay
+    while remaining > 0 and not controller.stop_requested:
+        step = min(0.05, remaining)
+        await asyncio.sleep(step)
+        remaining -= step
+        if controller.paused:
+            await _wait_if_paused(controller)
+
+
+async def _replay_loop(controller: ReplayController) -> None:
+    from app import db
+
+    device_id = int(controller.device_id or 0)
+    session_id = int(controller.session_id or 0)
+    try:
+        rows = db.list_telemetry_samples(session_id)
+        events = db.dtc_events_for_session(session_id)
+        groups: list[tuple[float, dict]] = []
+        for row in rows:
+            ts = float(row["ts"])
+            if groups and abs(groups[-1][0] - ts) < 1e-6:
+                groups[-1][1][row["pid"]] = row["value"]
+            else:
+                groups.append((ts, {row["pid"]: row["value"]}))
+        if not groups:
+            return
+        start_ts = groups[0][0]
+        previous = controller.start_position
+        event_cursor = 0
+        for ts, pids in groups:
+            if controller.stop_requested:
+                break
+            position = max(0.0, ts - start_ts)
+            if position < controller.start_position - 1e-6:
+                continue
+            delay = (position - previous) / max(0.1, controller.speed)
+            previous = position
+            if delay > 0:
+                await _sleep_responsive(controller, delay)
+            if controller.stop_requested:
+                break
+            await _wait_if_paused(controller)
+            if controller.stop_requested:
+                break
+            controller.position = position
+            controller.ticks += 1
+            await bus.publish(device_id, {
+                "type": "telemetry_tick",
+                "device_id": device_id,
+                "session_id": session_id,
+                "replay": True,
+                "position": round(position, 3),
+                "captured_at": datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds"),
+                "pids": pids,
+                "dtcs": [],
+                "pending_dtcs": [],
+                "connected": True,
+                "source_mode": "replay",
+            })
+            while event_cursor < len(events) and float(events[event_cursor]["ts"]) <= ts:
+                event = events[event_cursor]
+                event_cursor += 1
+                frame = event.get("freeze_frame") or {}
+                await bus.publish(device_id, {
+                    "type": "dtc_alert",
+                    "device_id": device_id,
+                    "session_id": session_id,
+                    "replay": True,
+                    "dtcs": [event["code"]],
+                    "code": event["code"],
+                    "status": event.get("status"),
+                    "freeze_frame": frame,
+                    "pids": frame,
+                })
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- surfaced through replay_status
+        controller.error = str(exc)
+    finally:
+        controller.finished = True
+        controller.active = False
+
+
+def replay_status(device_id: int | None = None) -> dict:
+    """Read-only replay state for one device."""
+    if device_id is None:
+        return {"active": False, "device_id": None}
+    controller = _replays.get(int(device_id))
+    if controller is None:
+        return {
+            "active": False,
+            "device_id": int(device_id),
+            "session_id": None,
+            "position": 0.0,
+            "speed": None,
+            "paused": False,
+            "finished": True,
+            "ticks": 0,
+            "error": None,
+        }
+    return {
+        "active": controller.active,
+        "device_id": controller.device_id,
+        "session_id": controller.session_id,
+        "position": round(controller.position, 3),
+        "speed": controller.speed,
+        "paused": controller.paused,
+        "finished": controller.finished,
+        "ticks": controller.ticks,
+        "error": controller.error,
+    }
+
+
+async def replay_session(device_id: int, session_id: int, speed_multiplier: float = 1.0) -> dict:
+    """Streams one recorded session back over the garage bus, in real order."""
+    from app import db
+
+    session = db.get_session(session_id)
+    if session is None or int(session["device_id"]) != int(device_id):
+        raise ValueError("Recording session not found for this vehicle")
+    if not db.count_telemetry_samples(session_id):
+        raise ValueError("That session has no recorded samples")
+    await replay_control(device_id, "stop")
+    controller = ReplayController()
+    controller.device_id = int(device_id)
+    controller.session_id = int(session_id)
+    controller.speed = max(0.1, min(20.0, float(speed_multiplier or 1.0)))
+    controller.active = True
+    _replays[int(device_id)] = controller
+    controller.task = asyncio.create_task(_replay_loop(controller))
+    return replay_status(device_id)
+
+
+async def replay_control(device_id: int, action: str, position: float | None = None) -> dict:
+    """pause / resume / stop / seek on the active replay of one device."""
+    controller = _replays.get(int(device_id))
+    if controller is None:
+        return {
+            "active": False,
+            "device_id": int(device_id),
+            "action": action,
+            "detail": "No replay is running",
+        }
+    action = (action or "").strip().lower()
+    if action == "pause":
+        controller.paused = True
+    elif action == "resume":
+        controller.paused = False
+    elif action == "stop":
+        controller.stop_requested = True
+        controller.paused = False
+        await _cancel_task(controller)
+        _replays.pop(int(device_id), None)
+        return {
+            "active": False,
+            "device_id": int(device_id),
+            "session_id": controller.session_id,
+            "position": round(controller.position, 3),
+            "action": "stop",
+            "detail": "Replay stopped",
+        }
+    elif action == "seek":
+        target = max(0.0, float(position or 0.0))
+        speed = controller.speed
+        session_id = controller.session_id
+        controller.stop_requested = True
+        controller.paused = False
+        await _cancel_task(controller)
+        _replays.pop(int(device_id), None)
+        resumed = ReplayController()
+        resumed.device_id = int(device_id)
+        resumed.session_id = session_id
+        resumed.speed = speed
+        resumed.start_position = target
+        resumed.position = target
+        resumed.active = True
+        _replays[int(device_id)] = resumed
+        resumed.task = asyncio.create_task(_replay_loop(resumed))
+        return replay_status(device_id)
+    else:
+        return {
+            "active": controller.active,
+            "device_id": int(device_id),
+            "action": action,
+            "detail": "Unknown replay action",
+        }
+    return replay_status(device_id)
+
+
+async def _cancel_task(controller: ReplayController) -> None:
+    task = controller.task
+    controller.task = None
+    controller.active = False
+    controller.finished = True
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def wait_for_replay(device_id: int, timeout: float = 10.0) -> dict:
+    """Waits for the active replay to finish, without owning its event loop."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        status = replay_status(device_id)
+        if status.get("finished") or not status.get("active"):
+            return status
+        await asyncio.sleep(0.02)
+    return replay_status(device_id)
 
 
 class OBDManager:
@@ -568,6 +1067,12 @@ class OBDManager:
             if session.task is not None and not session.task.done():
                 session.task.cancel()
         self.sessions.clear()
+        for controller in list(_replays.values()):
+            controller.stop_requested = True
+            if controller.task is not None and not controller.task.done():
+                controller.task.cancel()
+        _replays.clear()
+        recorder.stop()
 
 
 def _clear_codes(adapter) -> None:

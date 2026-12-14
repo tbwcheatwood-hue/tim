@@ -1,12 +1,36 @@
-"""Telemetry and Interface Module (T.I.M.) — snapshot diagnosis and DTC scene commands."""
+"""Telemetry and Interface Module (T.I.M.) — snapshot diagnosis, anomalies, and diagnostic trees."""
 
 from __future__ import annotations
 
+import threading
+
 from app import db
 from app.services.ai_manager import SHOP_FLOOR_PROMPT, ask
-from app.services.dtc_dictionary import get_dtc, meshes_for
+from app.services.dtc_dictionary import DIAGNOSTIC_TREES, get_dtc, meshes_for
+from app.services.garage_bus import bus
 from app.services.query_service import search
 from app.services.vehicle import profile_text
+
+# Anomaly thresholds a shop-floor copilot must not miss. Units follow the PID
+# keys so the HUD label and the prompt line agree.
+STFT_LIMIT_PCT = 10.0
+LTFT_LIMIT_PCT = 10.0
+COOLANT_LIMIT_C = 105.0
+VOLTAGE_LIMIT_V = 12.2
+IDLE_RPM_FLOOR = 500.0
+ANOMALY_WINDOW = 20
+
+_trees: dict[int, dict] = {}
+_tree_lock = threading.Lock()
+
+_OPS = {
+    "<": lambda left, right: left < right,
+    ">": lambda left, right: left > right,
+    "<=": lambda left, right: left <= right,
+    ">=": lambda left, right: left >= right,
+    "==": lambda left, right: left == right,
+    "!=": lambda left, right: left != right,
+}
 
 
 def _avg(samples: list[dict], key: str, pred=None) -> float | None:
@@ -29,6 +53,113 @@ def _fmt(value: float | None, suffix: str, signed: bool = False) -> str:
     if signed:
         return f"{value:+.1f}{suffix}"
     return f"{value:.1f}{suffix}"
+
+
+def _number(value) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def evaluate_anomalies(
+    samples: list[dict],
+    extra_pids: dict | None = None,
+    window: int = ANOMALY_WINDOW,
+) -> list[dict]:
+    """Flags the live conditions a technician must see immediately.
+
+    The window's newest sample supplies the values; ``extra_pids`` lets a caller
+    evaluate a single fresh reading without shaping a sample list.
+    """
+    recent = (samples or [])[-max(1, window):]
+    latest: dict = {}
+    for sample in recent:
+        if sample.get("pids"):
+            latest = dict(sample["pids"])
+    if extra_pids:
+        latest.update({key: value for key, value in extra_pids.items() if value is not None})
+
+    found: list[dict] = []
+    stft = _number(latest.get("stft_b1"))
+    if stft is not None and abs(stft) > STFT_LIMIT_PCT:
+        found.append(
+            {
+                "id": "stft_high",
+                "label": "Short-term fuel trim out of range",
+                "value": round(stft, 2),
+                "unit": "%",
+                "severity": "warning",
+                "detail": f"STFT {_fmt(stft, '%', True)} is beyond +/-{STFT_LIMIT_PCT:.0f}%. "
+                "Unmetered air or a fuel delivery fault is moving the loop.",
+            }
+        )
+    ltft = _number(latest.get("ltft_b1"))
+    if ltft is not None and abs(ltft) > LTFT_LIMIT_PCT:
+        found.append(
+            {
+                "id": "ltft_high",
+                "label": "Long-term fuel trim out of range",
+                "value": round(ltft, 2),
+                "unit": "%",
+                "severity": "warning",
+                "detail": f"LTFT {_fmt(ltft, '%', True)} is beyond +/-{LTFT_LIMIT_PCT:.0f}%. "
+                "The ECU has learned a correction that large.",
+            }
+        )
+    coolant = _number(latest.get("coolant_temp_c"))
+    if coolant is not None and coolant > COOLANT_LIMIT_C:
+        found.append(
+            {
+                "id": "coolant_hot",
+                "label": "Coolant over temperature",
+                "value": round(coolant, 2),
+                "unit": "C",
+                "severity": "critical",
+                "detail": f"Coolant {_fmt(coolant, ' C')} is over {COOLANT_LIMIT_C:.0f} C. "
+                "Stop the engine before the head warps.",
+            }
+        )
+    voltage = _number(latest.get("battery_v"))
+    rpm = _number(latest.get("rpm"))
+    if voltage is not None and rpm is not None and rpm >= IDLE_RPM_FLOOR and voltage < VOLTAGE_LIMIT_V:
+        found.append(
+            {
+                "id": "voltage_low",
+                "label": "Charging voltage low",
+                "value": round(voltage, 2),
+                "unit": "V",
+                "severity": "warning",
+                "detail": f"Control module voltage {_fmt(voltage, ' V')} with the engine running is under "
+                f"{VOLTAGE_LIMIT_V:.1f} V. Test the alternator and belt.",
+            }
+        )
+    misfires = _number(latest.get("misfire_count"))
+    if misfires is not None and misfires > 0:
+        found.append(
+            {
+                "id": "misfire_active",
+                "label": "Active misfire",
+                "value": int(misfires),
+                "unit": "count",
+                "severity": "critical",
+                "detail": f"{int(misfires)} misfire events in the window. Do not keep driving on a dead cylinder.",
+            }
+        )
+    return found
+
+
+def anomaly_prompt_block(samples: list[dict]) -> str:
+    rows = evaluate_anomalies(samples)
+    if not rows:
+        return "Live anomalies: none."
+    lines = ["Live anomalies:"]
+    for row in rows:
+        unit = f" {row['unit']}" if row.get("unit") else ""
+        lines.append(f"- {row['label']}: {row['value']}{unit} ({row['severity']}). {row['detail']}")
+    return "\n".join(lines)
 
 
 def scene_for_dtcs(dtcs: list[str], pids: dict | None = None) -> dict:
@@ -225,6 +356,7 @@ def build_llm_prompt(device: dict, vehicle: dict | None, samples: list[dict], dt
         f"Active DTCs: {', '.join(dtcs) or 'none'}\n"
         f"Definitions:\n" + ("\n".join(definitions) or "none") + "\n"
         f"Latest PIDs: {pid_line or 'none'}\n"
+        f"{anomaly_prompt_block(samples)}\n"
         f"Ring samples: {len(samples)}\n"
         f"Ranked causes already computed:\n{cause_text}\n"
         f"Manual excerpts:\n{chunk_text}\n"
@@ -286,3 +418,174 @@ def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reaso
         "latest_pids": latest,
         "ring_sample_count": len(samples),
     }
+
+
+# ------------------------------------------------------- diagnostic trees ----
+
+def _code_key(code: str) -> str:
+    return (code or "").upper().replace(" ", "")
+
+
+def _index_of(steps: list[dict], step_id: str | None) -> int | None:
+    if not step_id:
+        return None
+    for index, step in enumerate(steps):
+        if step["step_id"] == step_id:
+            return index
+    return None
+
+
+def _live_pids(device_id: int) -> dict:
+    from app.services.extensions.obd import manager
+
+    session = manager.get(device_id)
+    if session is None:
+        return {}
+    return dict((session.latest or {}).get("pids") or {})
+
+
+def _evaluate_step(device_id: int, step: dict) -> dict:
+    check = step.get("expected_pid_check") or {}
+    pid = check.get("pid")
+    op = check.get("op")
+    threshold = check.get("threshold")
+    row = {"pid": pid, "value": None, "op": op, "threshold": threshold, "met": None}
+    if not pid or op not in _OPS or threshold is None:
+        return row
+    value = _number(_live_pids(device_id).get(pid))
+    if value is None:
+        return row
+    row["value"] = round(value, 3)
+    row["met"] = bool(_OPS[op](value, float(threshold)))
+    return row
+
+
+def _payload(device_id: int) -> dict:
+    state = _trees[int(device_id)]
+    tree = DIAGNOSTIC_TREES[state["code"]]
+    steps = tree["steps"]
+    step = steps[state["index"]]
+    return {
+        "device_id": int(device_id),
+        "code": tree["code"],
+        "title": tree["title"],
+        "summary": tree.get("summary", ""),
+        "status": state["status"],
+        "index": state["index"] + 1,
+        "step_index": state["index"],
+        "total": len(steps),
+        "step": step,
+        "history": list(state["history"]),
+        "evaluated": _evaluate_step(device_id, step),
+    }
+
+
+def _publish(device_id: int, payload: dict) -> None:
+    from app.services import runtime
+
+    if payload["status"] == "active":
+        runtime.schedule(
+            bus.publish(
+                device_id,
+                {
+                    "type": "diagnostic_step",
+                    "device_id": int(device_id),
+                    "code": payload["code"],
+                    "step": payload["step"],
+                    "index": payload["index"],
+                    "total": payload["total"],
+                },
+            )
+        )
+    else:
+        runtime.schedule(
+            bus.publish(
+                device_id,
+                {
+                    "type": "diagnostic_tree_end",
+                    "device_id": int(device_id),
+                    "code": payload["code"],
+                    "status": payload["status"],
+                },
+            )
+        )
+
+
+def start_tree(device_id: int, dtc_code: str) -> dict:
+    """Starts the guided tree for one code. Raises ValueError for unknown codes."""
+    key = _code_key(dtc_code)
+    if key not in DIAGNOSTIC_TREES:
+        raise ValueError(f"No guided diagnostic tree is stored for {key or 'that code'}")
+    with _tree_lock:
+        _trees[int(device_id)] = {"code": key, "index": 0, "status": "active", "history": []}
+    payload = _payload(device_id)
+    _publish(device_id, payload)
+    return payload
+
+
+def advance_tree(device_id: int, action: str) -> dict:
+    """Moves the active tree. ``action`` is pass, fail, next, prev, or restart."""
+    verb = (action or "").strip().lower()
+    if verb not in {"pass", "fail", "next", "prev", "restart"}:
+        raise ValueError("action must be pass, fail, next, prev, or restart")
+    with _tree_lock:
+        state = _trees.get(int(device_id))
+        if state is None:
+            raise ValueError("No diagnostic tree is active for this vehicle")
+        steps = DIAGNOSTIC_TREES[state["code"]]["steps"]
+        current = steps[state["index"]]
+        if verb in {"pass", "fail"}:
+            state["history"].append(
+                {"step_id": current["step_id"], "title": current["title"], "action": verb}
+            )
+            pointer = current["next_on_pass"] if verb == "pass" else current["next_on_fail"]
+            target = _index_of(steps, pointer)
+            if target is None:
+                state["status"] = "complete"
+            else:
+                state["index"] = target
+        elif verb == "next":
+            if state["index"] + 1 >= len(steps):
+                state["status"] = "complete"
+            else:
+                state["index"] += 1
+        elif verb == "prev":
+            state["index"] = max(0, state["index"] - 1)
+            state["status"] = "active"
+        else:  # restart
+            state["index"] = 0
+            state["status"] = "active"
+            state["history"] = []
+    payload = _payload(device_id)
+    _publish(device_id, payload)
+    return payload
+
+
+def current_tree(device_id: int) -> dict | None:
+    with _tree_lock:
+        if int(device_id) not in _trees:
+            return None
+    return _payload(device_id)
+
+
+def stop_tree(device_id: int) -> dict:
+    with _tree_lock:
+        state = _trees.pop(int(device_id), None)
+        if state is None:
+            raise ValueError("No diagnostic tree is active for this vehicle")
+        code = state["code"]
+    payload = {
+        "device_id": int(device_id),
+        "code": code,
+        "title": DIAGNOSTIC_TREES[code]["title"],
+        "summary": DIAGNOSTIC_TREES[code].get("summary", ""),
+        "status": "stopped",
+        "index": 0,
+        "step_index": 0,
+        "total": len(DIAGNOSTIC_TREES[code]["steps"]),
+        "step": None,
+        "history": [],
+        "evaluated": {"pid": None, "value": None, "op": None, "threshold": None, "met": None},
+    }
+    _publish(device_id, payload)
+    return payload

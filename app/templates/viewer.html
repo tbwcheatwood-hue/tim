@@ -25,7 +25,8 @@ const pick = document.getElementById("manual-pick");
 const params = new URLSearchParams(location.search);
 async function show() {
   const page = Number(params.get("page") || "{{ page }}");
-  await openManual(viewer, `/api/manuals/${pick.value}/file`, page, params.get("highlight") || "");
+  const highlight = params.get("q") || params.get("highlight") || "{{ highlight }}";
+  await openManual(viewer, `/api/manuals/${pick.value}/file`, page, highlight);
 }
 pick.addEventListener("change", show);
 show();

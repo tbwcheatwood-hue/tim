@@ -26,5 +26,17 @@ class Settings:
         self.llm_timeout = float(os.environ.get("TIM_LLM_TIMEOUT", "2.5"))
         self.whisper_model = os.environ.get("TIM_WHISPER_MODEL", "base.en")
 
+        # Garage voice pipeline. The mode is push_to_talk or hands_free_wake;
+        # the floor is a dBFS gate calibrated against a 2 s ambient sample.
+        self.voice_mode = os.environ.get("TIM_VOICE_MODE", "push_to_talk")
+        self.wake_phrase = os.environ.get("TIM_WAKE_PHRASE", "hey tim")
+        self.vad_floor_dbfs = float(os.environ.get("TIM_VAD_FLOOR_DBFS", "-42"))
+        self.vad_hangover_ms = int(os.environ.get("TIM_VAD_HANGOVER_MS", "600"))
+        self.ambient_sample_seconds = float(os.environ.get("TIM_AMBIENT_SECONDS", "2.0"))
+
+        # Telemetry recorder: flush after this many samples or this many seconds.
+        self.record_sample_batch = int(os.environ.get("TIM_RECORD_BATCH", "20"))
+        self.record_flush_seconds = float(os.environ.get("TIM_RECORD_FLUSH_SECONDS", "0.5"))
+
 
 settings = Settings()

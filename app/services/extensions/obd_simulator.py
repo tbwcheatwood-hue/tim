@@ -2,6 +2,12 @@
 
 Curves are deterministic functions of time and load so tests and the HUD
 agree. Sensor noise is a bounded sinusoid, not a random unseeded source.
+
+Scenario names come in two families: the original showcase ids
+(``healthy_idle``, ``vacuum_leak_p0171``, ...) and the HIL fault-injection ids
+(``normal``, ``vacuum_leak``, ``o2_sensor_dead``, ``coolant_overheat``,
+``random_misfire``, ``adapter_drop``). Both are first-class; the older ids stay
+so saved links and existing tests keep working.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ PID_KEYS = (
     "load_pct",
     "battery_v",
     "vehicle_speed_kph",
+    "misfire_count",
 )
 
 SCENARIOS: dict[str, str] = {
@@ -30,7 +37,16 @@ SCENARIOS: dict[str, str] = {
     "misfire_cyl3_p0303": "Rough RPM dip, timing retard, and uneven O2, triggering P0303.",
     "overheating_thermostat_p0128": "Coolant temperature climbing past 108 C with load correlation, triggering P0128.",
     "lazy_o2_sensor_p0133": "Sluggish Bank 1 Sensor 1 voltage and loose fuel-trim control, triggering P0133.",
+    "normal": "Nominal closed-loop idle and cruise. No stored codes.",
+    "vacuum_leak": "Unmetered air: STFT +18% and LTFT +14% at idle, P0171.",
+    "o2_sensor_dead": "Bank 1 Sensor 1 flatlines at 0.45 V with no switching, P0134.",
+    "coolant_overheat": "Coolant ramps to 115 C under load, P0217.",
+    "random_misfire": "RPM jitter with a rising misfire count, P0300.",
+    "adapter_drop": "The serial adapter drops out and auto-reconnects, as a real ELM327 does.",
 }
+
+# Scenarios that simulate the link itself, not the engine.
+LINK_SCENARIOS = ("adapter_drop",)
 
 
 def drive_load(t: float) -> float:
@@ -69,15 +85,18 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
     o2_down = 0.70 + 0.02 * math.sin(t * 0.8)
     timing = 11.0 + load * 16.0 + _noise(t, 0.2, 4.0)
     battery = 14.15 - load * 0.4
+    misfire_count = 0
     dtcs: list[str] = []
 
-    if scenario == "vacuum_leak_p0171":
+    if scenario in {"vacuum_leak_p0171", "vacuum_leak"}:
+        ceiling = 22.0 if scenario == "vacuum_leak_p0171" else 18.0
+        floor = 16.0 if scenario == "vacuum_leak_p0171" else 14.0
         if load < 0.25:
-            stft = 18.5 + 1.1 * math.sin(t * 2.0)
-            ltft = 17.2 + 0.5 * math.sin(t * 0.7)
+            stft = ceiling - 3.5 + 1.1 * math.sin(t * 2.0)
+            ltft = floor + 3.2 + 0.5 * math.sin(t * 0.7)
         else:
-            stft = 18.5 - 16.0 * load
-            ltft = 17.2 - 10.0 * load
+            stft = ceiling - 3.5 - 16.0 * load
+            ltft = floor + 3.2 - 10.0 * load
         rpm += 90.0 * (1.0 - load)
         o2 = 0.22 if math.sin(2 * math.pi * 1.1 * t) >= -0.2 else 0.62
         dtcs = ["P0171"]
@@ -91,6 +110,7 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
         stft = 6.0 * math.sin(t * 5.0)
         ltft = 4.0
         battery = 13.45 if dip else 14.0 - load * 0.3
+        misfire_count = 3 if phase < 0.12 else 0
         dtcs = ["P0303"]
     elif scenario == "overheating_thermostat_p0128":
         coolant = 86.0 + t * 1.25 + load * 8.0
@@ -103,6 +123,34 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
         stft = 8.0 * math.sin(2 * math.pi * 0.1 * t)
         ltft = 5.0 * math.sin(2 * math.pi * 0.05 * t)
         dtcs = ["P0133"]
+    elif scenario == "o2_sensor_dead":
+        # A dead upstream sensor sits on its bias voltage and never switches, so
+        # the loop falls back to open-loop trim and the downstream sensor reads
+        # a steady catalyst outlet.
+        o2 = 0.45
+        o2_down = 0.62 + _noise(t, 0.01, 5.0)
+        stft = 2.0 * math.sin(t * 0.4)
+        ltft = -4.0 + 0.8 * math.sin(t * 0.2)
+        dtcs = ["P0134"]
+    elif scenario == "coolant_overheat":
+        coolant = min(115.0, 92.0 + t * 1.8 + load * 6.0)
+        timing = 12.0 + load * 10.0 - max(0.0, coolant - 104.0) * 0.5
+        if coolant >= 112.0:
+            dtcs = ["P0217"]
+    elif scenario == "random_misfire":
+        jitter = 120.0 * math.sin(t * 9.3) * math.sin(t * 2.1 + 0.7)
+        rpm = 820.0 + load * 2100.0 + jitter
+        timing = 6.0 + load * 6.0 - abs(jitter) * 0.01
+        o2 = 0.45 + 0.3 * math.sin(2 * math.pi * 2.8 * t + math.sin(t * 3.0))
+        stft = 4.0 * math.sin(t * 3.3)
+        ltft = 3.1 + 0.6 * math.sin(t * 0.3)
+        misfire_count = int(max(0.0, t * 4.0 + 2.0 * math.sin(t * 5.0)))
+        dtcs = ["P0300"]
+    elif scenario == "adapter_drop":
+        # Engine data stays nominal; the session layer drops the link itself.
+        pass
+    elif scenario != "normal":
+        raise ValueError(f"Unhandled scenario: {scenario}")
 
     o2 = _clamp(o2, 0.02, 0.98)
     o2_down = _clamp(o2_down, 0.02, 0.98)
@@ -123,6 +171,7 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
         "load_pct": round(load * 100.0, 2),
         "battery_v": round(battery, 2),
         "vehicle_speed_kph": round(speed, 1),
+        "misfire_count": int(misfire_count),
     }
     missing = [key for key in PID_KEYS if key not in pids]
     if missing:

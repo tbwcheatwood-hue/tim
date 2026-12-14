@@ -90,6 +90,43 @@
   </label>
   <button id="sim-start" class="tactile" type="button">Run demo</button>
 </footer>
+
+<section id="build-tools" class="build-tools">
+  <nav id="build-tabs" class="tab-bar" role="tablist" aria-label="Shop tools">
+    <button type="button" class="tactile" data-tab="scope">Scope</button>
+    <button type="button" class="tactile" data-tab="maintenance">Maintenance</button>
+    <button type="button" class="tactile" data-tab="specs">Specs</button>
+    <button type="button" class="tactile" data-tab="intervals">Intervals</button>
+    <button type="button" class="tactile" data-tab="diagnostic">Diagnostic</button>
+    <button type="button" class="tactile" data-tab="recordings">Recordings</button>
+  </nav>
+  <div class="tab-panels">
+    <section class="tab-panel" data-panel="scope">
+      <div id="scope-controls" class="scope-controls"></div>
+      <canvas id="scope" width="960" height="320" aria-label="Multi-PID oscilloscope"></canvas>
+      <div class="row">
+        <button id="scope-pause" class="tactile" type="button">Pause</button>
+        <button id="scope-auto" class="tactile" type="button">Auto Y</button>
+        <span id="scope-readout" class="muted">--</span>
+      </div>
+    </section>
+    <section class="tab-panel" data-panel="maintenance" hidden></section>
+    <section class="tab-panel" data-panel="specs" hidden></section>
+    <section class="tab-panel" data-panel="intervals" hidden></section>
+    <section class="tab-panel" data-panel="diagnostic" hidden></section>
+    <section class="tab-panel" data-panel="recordings" hidden></section>
+  </div>
+</section>
+
+<div id="hud-overlay" class="hud-overlay" hidden>
+  <div id="hud-grid" class="hud-grid"></div>
+  <canvas id="hud-scope" width="1200" height="280" aria-label="Garage HUD oscilloscope"></canvas>
+  <div id="hud-alerts" class="hud-alerts"></div>
+  <div id="hud-captions" class="hud-captions" aria-live="polite"></div>
+  <button id="hud-exit" class="tactile" type="button">Exit HUD</button>
+</div>
+<input id="photo-capture" type="file" accept="image/*" capture="environment" hidden>
+
 <aside id="part-card" class="part-card" hidden>
   <div class="row">
     <h2 id="part-title">Part</h2>

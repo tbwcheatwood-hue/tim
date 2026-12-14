@@ -1,8 +1,13 @@
-"""Telemetry and Interface Module (T.I.M.) — vehicle profiles and default 3D hotspots."""
+"""Telemetry and Interface Module (T.I.M.) — vehicle profiles, ledger and intervals."""
 
 from __future__ import annotations
 
+import uuid
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
 from app import db
+from app.config import settings
 
 DEFAULT_HOTSPOTS: dict[str, list[dict]] = {
     "inline4_engine": [
@@ -98,3 +103,149 @@ def profile_text(vehicle: dict | None, device: dict | None = None) -> str:
         details = ", ".join(f"{key} {value}" for key, value in extra.items())
         text += f". {details}"
     return text
+
+
+# ------------------------------------------------------------- ledger ----
+
+
+def save_maintenance_photo(device_id: int, filename: str, data: bytes) -> str:
+    """Stores a repair photo under the data directory and returns its relative path."""
+    suffix = Path(filename or "").suffix.lower() or ".jpg"
+    folder = settings.data_dir / "photos" / str(int(device_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}{suffix}"
+    (folder / name).write_bytes(data)
+    return f"photos/{int(device_id)}/{name}"
+
+
+def maintenance_entry_payload(device_id: int) -> dict:
+    """Every ledger entry plus the totals the ledger panel shows."""
+    entries = db.list_maintenance_entries(device_id)
+    total = 0.0
+    by_category: dict[str, int] = {}
+    mileage: int | None = None
+    for entry in entries:
+        cost = entry.get("cost")
+        if isinstance(cost, (int, float)):
+            total += float(cost)
+        category = entry.get("category") or "other"
+        by_category[category] = by_category.get(category, 0) + 1
+        value = entry.get("mileage")
+        if isinstance(value, int) and (mileage is None or value > mileage):
+            mileage = value
+    return {
+        "entries": entries,
+        "totals": {"count": len(entries), "cost": round(total, 2), "by_category": by_category},
+        "last_mileage": mileage,
+    }
+
+
+def latest_mileage(vehicle_id: int) -> int | None:
+    """Highest odometer reading recorded in this vehicle's ledger."""
+    best: int | None = None
+    for entry in db.list_maintenance_entries(vehicle_id):
+        value = entry.get("mileage")
+        if isinstance(value, int) and (best is None or value > best):
+            best = value
+    return best
+
+
+# ---------------------------------------------------------- intervals ----
+
+
+def _parse_date(raw) -> date | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def compute_due_intervals(
+    vehicle_id: int,
+    current_mileage: int | None = None,
+    today: date | None = None,
+) -> list[dict]:
+    """Due/overdue state for every service interval of one vehicle.
+
+    ``due_soon`` means within 500 miles or 30 days; anything past either limit is
+    ``overdue``. Remaining values are negative once the interval has passed.
+    """
+    reference = today or date.today()
+    mileage = current_mileage if isinstance(current_mileage, int) else latest_mileage(vehicle_id)
+    results: list[dict] = []
+    for row in db.list_service_intervals(vehicle_id):
+        last_mileage = row.get("last_mileage")
+        interval_miles = row.get("interval_miles")
+        interval_days = row.get("interval_days")
+        last_date = _parse_date(row.get("last_date"))
+        due_mileage = (
+            int(last_mileage) + int(interval_miles)
+            if isinstance(last_mileage, int) and isinstance(interval_miles, int)
+            else None
+        )
+        due_day = last_date + timedelta(days=int(interval_days)) if last_date and isinstance(interval_days, int) else None
+        due_date = due_day.isoformat() if due_day else None
+        remaining_miles = due_mileage - mileage if due_mileage is not None and mileage is not None else None
+        remaining_days = (due_day - reference).days if due_day is not None else None
+        if (remaining_miles is not None and remaining_miles < 0) or (remaining_days is not None and remaining_days < 0):
+            status = "overdue"
+        elif (remaining_miles is not None and remaining_miles <= 500) or (remaining_days is not None and remaining_days <= 30):
+            status = "due_soon"
+        else:
+            status = "ok"
+        results.append({
+            "id": row.get("id"),
+            "task_name": row.get("task_name"),
+            "status": status,
+            "remaining_miles": remaining_miles,
+            "remaining_days": remaining_days,
+            "due_mileage": due_mileage,
+            "due_date": due_date,
+            "last_mileage": last_mileage,
+            "last_date": row.get("last_date"),
+            "interval_miles": interval_miles,
+            "interval_days": interval_days,
+            "manual_page": row.get("manual_page"),
+            "part_3d_id": row.get("part_3d_id"),
+            "current_mileage": mileage,
+        })
+    rank = {"overdue": 0, "due_soon": 1, "ok": 2}
+    results.sort(key=lambda item: (rank.get(item["status"], 3), item["task_name"] or ""))
+    return results
+
+
+def upsert_interval_for_mesh(
+    device_id: int,
+    mesh_name: str,
+    task_name: str,
+    interval_miles: int | None = None,
+    interval_days: int | None = None,
+    manual_page: int | None = None,
+    part_3d_id: str | None = None,
+) -> dict:
+    """Writes one service interval, binding it to the part's 3D hotspot when known."""
+    hotspot = next(
+        (row for row in db.list_hotspots(device_id) if row.get("mesh_name") == mesh_name),
+        None,
+    )
+    binding = part_3d_id or (hotspot.get("mesh_name") if hotspot else mesh_name)
+    page = manual_page if manual_page is not None else (hotspot.get("manual_page") if hotspot else None)
+    return db.upsert_service_interval(
+        device_id,
+        task_name,
+        interval_miles,
+        interval_days,
+        None,
+        None,
+        page,
+        binding,
+    )

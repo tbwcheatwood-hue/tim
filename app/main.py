@@ -14,10 +14,26 @@ from pydantic import BaseModel, Field
 
 from app import db
 from app.config import settings
-from app.services import runtime
-from app.services.diagnostic_service import scene_for_dtcs
+from app.services import ai_manager, llm_client, runtime
+from app.services.diagnostic_service import (
+    advance_tree,
+    anomaly_prompt_block,
+    current_tree,
+    evaluate_anomalies,
+    scene_for_dtcs,
+    start_tree,
+    stop_tree,
+)
 from app.services.dtc_dictionary import get_dtc, list_dtcs
-from app.services.extensions.obd import manager
+from app.services.extensions.obd import (
+    manager,
+    recording_status,
+    replay_control,
+    replay_session,
+    replay_status,
+    start_recording,
+    stop_recording,
+)
 from app.services.extensions.obd_simulator import SCENARIOS
 from app.services.extensions.voice import (
     handle_command,
@@ -28,11 +44,24 @@ from app.services.extensions.voice import (
 )
 from app.services.features import probe
 from app.services.garage_bus import bus
-from app.services.manual_service import ingest_pdf, manual_path
-from app.services.orchestrator import take_snapshot
-from app.services.query_service import search
-from app.services.spec_service import specs_for_mesh
-from app.services.vehicle import resolve_hotspot
+from app.services.manual_service import ingest_pdf, manual_path, reindex_device, reindex_manual
+from app.services.orchestrator import answer_with_tools, take_snapshot
+from app.services.query_service import (
+    list_pins,
+    pin_page,
+    pinned_search,
+    search,
+    search_manual,
+    unpin_page,
+)
+from app.services.spec_service import lookup_spec, specs_for_mesh
+from app.services.vehicle import (
+    compute_due_intervals,
+    maintenance_entry_payload,
+    resolve_hotspot,
+    save_maintenance_photo,
+    upsert_interval_for_mesh,
+)
 
 templates = Jinja2Templates(directory=str(settings.template_dir))
 
@@ -123,10 +152,15 @@ class SettingsIn(BaseModel):
     tts_engine: str | None = None
     llm_base_url: str | None = None
     ollama_url: str | None = None
+    llm_endpoints: str | None = None
     obd_port: str | None = None
     obd_baud: str | None = None
     obd_host: str | None = None
     obd_tcp_port: str | None = None
+    voice_mode: str | None = None
+    wake_phrase: str | None = None
+    vad_floor_dbfs: str | None = None
+    vad_hangover_ms: str | None = None
 
 
 class HostIn(BaseModel):
@@ -189,9 +223,20 @@ def device_page(request: Request, device_id: int, hud: int = 0):
 
 
 @app.get("/viewer/{device_id}")
-def viewer_page(request: Request, device_id: int, page: int = 1, manual_id: int | None = None):
+def viewer_page(
+    request: Request,
+    device_id: int,
+    page: int = 1,
+    manual_id: int | None = None,
+    manual: int | None = None,
+    q: str = "",
+    highlight: str = "",
+):
+    """Docked manual viewer. ``manual`` and ``q`` are the aliases the BM25
+    deep links use, ``manual_id`` and ``highlight`` stay for older links."""
     device = _device_or_404(device_id)
     manuals = db.list_manuals(device_id)
+    chosen = manual or manual_id
     return templates.TemplateResponse(
         request,
         "viewer.html",
@@ -199,7 +244,9 @@ def viewer_page(request: Request, device_id: int, page: int = 1, manual_id: int 
             "device": device,
             "manuals": manuals,
             "page": page,
-            "manual_id": manual_id or (manuals[0]["id"] if manuals else None),
+            "manual_id": chosen or (manuals[0]["id"] if manuals else None),
+            "highlight": highlight or q,
+            "query": q,
             "app_name": settings.app_name,
         },
     )
@@ -237,6 +284,33 @@ def put_settings(body: SettingsIn):
             raise HTTPException(status_code=400, detail="Whisper model must be tiny.en, base.en, or small.en")
         if key == "tts_engine" and value not in {"auto", "piper", "kokoro", "espeak", "synth"}:
             raise HTTPException(status_code=400, detail="Unknown TTS engine")
+        if key == "voice_mode" and value not in {"push_to_talk", "hands_free_wake"}:
+            raise HTTPException(status_code=400, detail="voice_mode must be push_to_talk or hands_free_wake")
+        if key == "vad_floor_dbfs":
+            try:
+                float(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="vad_floor_dbfs must be a number") from exc
+        if key == "vad_hangover_ms":
+            try:
+                int(value)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="vad_hangover_ms must be an integer") from exc
+        if key == "llm_endpoints" and str(value).strip():
+            import json as _json
+
+            try:
+                parsed = _json.loads(value)
+            except _json.JSONDecodeError as exc:
+                raise HTTPException(status_code=400, detail="llm_endpoints must be a JSON array") from exc
+            if not isinstance(parsed, list):
+                raise HTTPException(status_code=400, detail="llm_endpoints must be a JSON array")
+            for item in parsed:
+                if not isinstance(item, dict) or not (item.get("base_url") or "").strip():
+                    raise HTTPException(status_code=400, detail="Each endpoint needs a base_url")
+                kind = item.get("kind") or "openai"
+                if kind not in {"openai", "ollama"}:
+                    raise HTTPException(status_code=400, detail="Endpoint kind must be openai or ollama")
         db.set_setting(key, str(value))
     return db.all_settings()
 
@@ -468,8 +542,17 @@ def api_telemetry_state(device_id: int):
     _device_or_404(device_id)
     session = manager.get(device_id)
     if session is None:
-        return {"running": False, "scenarios": SCENARIOS, "latest": None}
-    return session.state()
+        return {
+            "running": False,
+            "scenarios": SCENARIOS,
+            "latest": None,
+            "recording": recording_status(device_id),
+            "replay": replay_status(device_id),
+        }
+    state = session.state()
+    state["recording"] = recording_status(device_id)
+    state["replay"] = replay_status(device_id)
+    return state
 
 
 @app.post("/api/devices/{device_id}/telemetry/scenario")
@@ -562,6 +645,437 @@ def api_host(body: HostIn):
     return start_host_listener(body.device_id)
 
 
+# ------------------------------------------------- telemetry recording API ----
+
+
+class RecordIn(BaseModel):
+    notes: str = ""
+
+
+class ReplayIn(BaseModel):
+    session_id: int
+    speed_multiplier: float = 1.0
+
+
+class ReplayControlIn(BaseModel):
+    action: str
+    position: float | None = None
+
+
+class TreeIn(BaseModel):
+    code: str
+
+
+class TreeActionIn(BaseModel):
+    action: str
+
+
+class LedgerIn(BaseModel):
+    work_performed: str = ""
+    note: str = ""
+    mesh_name: str | None = None
+    service_date: str | None = None
+    mileage: int | None = None
+    category: str = ""
+    parts: list[str] = Field(default_factory=list)
+    cost: float | None = None
+    notes: str = ""
+    photo_path: str | None = None
+
+
+class LedgerPatch(BaseModel):
+    work_performed: str | None = None
+    note: str | None = None
+    mesh_name: str | None = None
+    service_date: str | None = None
+    mileage: int | None = None
+    category: str | None = None
+    parts: list[str] | None = None
+    cost: float | None = None
+    notes: str | None = None
+    photo_path: str | None = None
+
+
+class SpecSheetIn(BaseModel):
+    category: str = "other"
+    spec_key: str
+    spec_value: str
+    unit: str = ""
+    manual_page: int | None = None
+    part_3d_id: str | None = None
+
+
+class IntervalIn(BaseModel):
+    task_name: str
+    interval_miles: int | None = None
+    interval_days: int | None = None
+    last_mileage: int | None = None
+    last_date: str | None = None
+    manual_page: int | None = None
+    part_3d_id: str | None = None
+    mesh_name: str | None = None
+
+
+class IntervalPatch(BaseModel):
+    task_name: str | None = None
+    interval_miles: int | None = None
+    interval_days: int | None = None
+    last_mileage: int | None = None
+    last_date: str | None = None
+    manual_page: int | None = None
+    part_3d_id: str | None = None
+
+
+class PinIn(BaseModel):
+    manual_id: int
+    page_num: int
+    label: str = ""
+
+
+class SimScenarioIn(BaseModel):
+    scenario: str
+    device_id: int | None = None
+
+
+@app.post("/api/devices/{device_id}/telemetry/record/start")
+def api_record_start(device_id: int, body: RecordIn | None = None):
+    device = _device_or_404(device_id)
+    notes = (body.notes if body else "") or f"Recording for {device['name']}"
+    return start_recording(device_id, notes)
+
+
+@app.post("/api/devices/{device_id}/telemetry/record/stop")
+def api_record_stop(device_id: int):
+    _device_or_404(device_id)
+    return stop_recording()
+
+
+@app.get("/api/devices/{device_id}/telemetry/record/status")
+def api_record_status(device_id: int):
+    _device_or_404(device_id)
+    return recording_status(device_id)
+
+
+@app.get("/api/devices/{device_id}/telemetry/recordings")
+def api_recordings(device_id: int):
+    _device_or_404(device_id)
+    return {"recordings": db.list_recordings(device_id)}
+
+
+@app.get("/api/devices/{device_id}/telemetry/events")
+def api_telemetry_events(device_id: int, limit: int = 100):
+    _device_or_404(device_id)
+    return {"events": db.list_dtc_events(device_id, max(1, min(limit, 500)))}
+
+
+@app.post("/api/devices/{device_id}/telemetry/replay")
+async def api_replay(device_id: int, body: ReplayIn):
+    _device_or_404(device_id)
+    try:
+        return await replay_session(device_id, body.session_id, body.speed_multiplier)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/devices/{device_id}/telemetry/replay")
+def api_replay_status(device_id: int):
+    _device_or_404(device_id)
+    return replay_status(device_id)
+
+
+@app.post("/api/devices/{device_id}/telemetry/replay/control")
+async def api_replay_control(device_id: int, body: ReplayControlIn):
+    _device_or_404(device_id)
+    if body.action not in {"pause", "resume", "stop", "seek"}:
+        raise HTTPException(status_code=400, detail="action must be pause, resume, stop, or seek")
+    return await replay_control(device_id, body.action, body.position)
+
+
+@app.get("/api/devices/{device_id}/telemetry/anomalies")
+def api_anomalies(device_id: int):
+    _device_or_404(device_id)
+    session = manager.get(device_id)
+    samples = session.ring.snapshot()[-20:] if session else []
+    return {
+        "anomalies": evaluate_anomalies(samples),
+        "window": len(samples),
+        "block": anomaly_prompt_block(samples),
+    }
+
+
+@app.post("/api/obd/sim/scenario")
+async def api_sim_scenario(body: SimScenarioIn):
+    """Injects a simulator fault scenario (normal, vacuum_leak, adapter_drop...)."""
+    if body.scenario not in SCENARIOS:
+        raise HTTPException(status_code=400, detail="Unknown simulator scenario")
+    device_id = body.device_id
+    if device_id is None:
+        devices = db.list_devices()
+        if len(devices) != 1:
+            raise HTTPException(status_code=400, detail="device_id is required when the library does not hold exactly one device")
+        device_id = devices[0]["id"]
+    _device_or_404(device_id)
+    session = manager.get(device_id)
+    if session is None or session.mode != "simulator":
+        session = await manager.start(device_id, mode="simulator", scenario=body.scenario)
+    else:
+        session = await manager.set_scenario(device_id, body.scenario)
+    return {"device_id": device_id, "scenario": body.scenario, "state": session.state()}
+
+
+@app.get("/api/obd/sim/scenarios")
+def api_sim_scenarios():
+    return [{"id": key, "summary": value} for key, value in SCENARIOS.items()]
+
+
+# -------------------------------------------------- guided diagnostic trees ----
+
+
+@app.post("/api/devices/{device_id}/diagnostic/tree")
+def api_tree_start(device_id: int, body: TreeIn):
+    _device_or_404(device_id)
+    try:
+        return start_tree(device_id, body.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/devices/{device_id}/diagnostic/tree")
+def api_tree_get(device_id: int):
+    _device_or_404(device_id)
+    payload = current_tree(device_id)
+    if payload is None:
+        return {"active": False, "device_id": device_id}
+    return payload
+
+
+@app.post("/api/devices/{device_id}/diagnostic/tree/advance")
+def api_tree_advance(device_id: int, body: TreeActionIn):
+    _device_or_404(device_id)
+    try:
+        return advance_tree(device_id, body.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/devices/{device_id}/diagnostic/tree")
+def api_tree_stop(device_id: int):
+    _device_or_404(device_id)
+    try:
+        return stop_tree(device_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------- manual search/pins ----
+
+
+@app.get("/api/devices/{device_id}/search")
+def api_search_manual(device_id: int, q: str = "", limit: int = 10):
+    _device_or_404(device_id)
+    return {"results": search_manual(device_id, q, max(1, min(limit, 50)))}
+
+
+@app.get("/api/devices/{device_id}/pins")
+def api_pins(device_id: int):
+    _device_or_404(device_id)
+    return {"pins": list_pins(device_id)}
+
+
+@app.post("/api/devices/{device_id}/pins")
+def api_pin(device_id: int, body: PinIn):
+    _device_or_404(device_id)
+    if not db.get_manual(body.manual_id):
+        raise HTTPException(status_code=404, detail="Manual not found")
+    return pin_page(device_id, body.manual_id, body.page_num, body.label)
+
+
+@app.delete("/api/manual-pins/{pin_id}")
+def api_unpin(pin_id: int):
+    return unpin_page(pin_id)
+
+
+@app.get("/api/devices/{device_id}/pins/search")
+def api_pinned_search(device_id: int, q: str = "", limit: int = 10):
+    _device_or_404(device_id)
+    return {"results": pinned_search(device_id, q, max(1, min(limit, 50)))}
+
+
+@app.post("/api/devices/{device_id}/manuals/reindex")
+def api_reindex_device(device_id: int):
+    _device_or_404(device_id)
+    return reindex_device(device_id)
+
+
+@app.post("/api/manuals/{manual_id}/reindex")
+def api_reindex_manual(manual_id: int):
+    if not db.get_manual(manual_id):
+        raise HTTPException(status_code=404, detail="Manual not found")
+    return reindex_manual(manual_id)
+
+
+# ---------------------------------------------------- maintenance ledger ----
+
+
+@app.get("/api/devices/{device_id}/maintenance")
+def api_maintenance_list(device_id: int):
+    _device_or_404(device_id)
+    return maintenance_entry_payload(device_id)
+
+
+@app.post("/api/devices/{device_id}/maintenance/entries")
+def api_maintenance_create(device_id: int, body: LedgerIn):
+    _device_or_404(device_id)
+    fields = body.model_dump()
+    if not (fields.get("work_performed") or fields.get("note")):
+        raise HTTPException(status_code=400, detail="Describe the work performed")
+    entry = db.add_maintenance_entry(device_id, fields)
+    return {"entry": entry, "ledger": maintenance_entry_payload(device_id)}
+
+
+@app.patch("/api/maintenance/{entry_id}")
+def api_maintenance_update(entry_id: int, body: LedgerPatch):
+    if db.get_maintenance_entry(entry_id) is None:
+        raise HTTPException(status_code=404, detail="Maintenance entry not found")
+    fields = body.model_dump(exclude_none=True)
+    if body.parts is not None:
+        fields["parts_json"] = body.parts
+        fields.pop("parts", None)
+    return db.update_maintenance_entry(entry_id, fields)
+
+
+@app.delete("/api/maintenance/{entry_id}")
+def api_maintenance_delete(entry_id: int):
+    if db.get_maintenance_entry(entry_id) is None:
+        raise HTTPException(status_code=404, detail="Maintenance entry not found")
+    db.delete_maintenance_entry(entry_id)
+    return {"ok": True}
+
+
+@app.post("/api/devices/{device_id}/maintenance/{entry_id}/photo")
+async def api_maintenance_photo(device_id: int, entry_id: int, file: UploadFile = File(...)):
+    """Stores a phone photo against one ledger entry (under-the-hood capture)."""
+    _device_or_404(device_id)
+    entry = db.get_maintenance_entry(entry_id)
+    if entry is None or int(entry["device_id"]) != int(device_id):
+        raise HTTPException(status_code=404, detail="Maintenance entry not found")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The photo was empty")
+    path = save_maintenance_photo(device_id, file.filename or "photo.jpg", data)
+    return db.update_maintenance_entry(entry_id, {"photo_path": path})
+
+
+@app.get("/api/devices/{device_id}/photos/{filename}")
+def api_photo(device_id: int, filename: str):
+    _device_or_404(device_id)
+    path = settings.data_dir / "photos" / str(device_id) / Path(filename).name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Photo not found")
+    return FileResponse(path)
+
+
+# ------------------------------------------------------------ spec sheet ----
+
+
+@app.get("/api/devices/{device_id}/spec-sheet")
+def api_spec_sheet(device_id: int, category: str | None = None, q: str = ""):
+    _device_or_404(device_id)
+    return {"specs": db.list_vehicle_specs(device_id, category or None, q)}
+
+
+@app.post("/api/devices/{device_id}/spec-sheet")
+def api_spec_sheet_add(device_id: int, body: SpecSheetIn):
+    _device_or_404(device_id)
+    if not body.spec_key.strip() or not body.spec_value.strip():
+        raise HTTPException(status_code=400, detail="spec_key and spec_value are required")
+    return db.upsert_vehicle_spec(
+        device_id, body.category or "other", body.spec_key.strip(), body.spec_value.strip(),
+        body.unit, body.manual_page, body.part_3d_id,
+    )
+
+
+@app.delete("/api/spec-sheet/{spec_id}")
+def api_spec_sheet_delete(spec_id: int):
+    if db.get_vehicle_spec(spec_id) is None:
+        raise HTTPException(status_code=404, detail="Spec not found")
+    db.delete_vehicle_spec(spec_id)
+    return {"ok": True}
+
+
+@app.get("/api/devices/{device_id}/spec-lookup")
+def api_spec_lookup(device_id: int, q: str = "", limit: int = 5):
+    _device_or_404(device_id)
+    return {"specs": lookup_spec(device_id, q, max(1, min(limit, 20)))}
+
+
+# ------------------------------------------------------ service intervals ----
+
+
+@app.get("/api/devices/{device_id}/intervals")
+def api_intervals(device_id: int, mileage: int | None = None):
+    _device_or_404(device_id)
+    return {"intervals": compute_due_intervals(device_id, mileage)}
+
+
+@app.post("/api/devices/{device_id}/intervals")
+def api_interval_add(device_id: int, body: IntervalIn):
+    _device_or_404(device_id)
+    if not body.task_name.strip():
+        raise HTTPException(status_code=400, detail="task_name is required")
+    if body.mesh_name:
+        row = upsert_interval_for_mesh(
+            device_id, body.mesh_name, body.task_name.strip(),
+            body.interval_miles, body.interval_days, body.manual_page, body.part_3d_id,
+        )
+    else:
+        row = db.upsert_service_interval(
+            device_id, body.task_name.strip(), body.interval_miles, body.interval_days,
+            body.last_mileage, body.last_date, body.manual_page, body.part_3d_id,
+        )
+    return {"interval": row, "intervals": compute_due_intervals(device_id)}
+
+
+@app.patch("/api/intervals/{interval_id}")
+def api_interval_update(interval_id: int, body: IntervalPatch):
+    if db.get_service_interval(interval_id) is None:
+        raise HTTPException(status_code=404, detail="Interval not found")
+    return db.update_service_interval(interval_id, body.model_dump(exclude_none=True))
+
+
+@app.delete("/api/intervals/{interval_id}")
+def api_interval_delete(interval_id: int):
+    if db.get_service_interval(interval_id) is None:
+        raise HTTPException(status_code=404, detail="Interval not found")
+    db.delete_service_interval(interval_id)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------- local LLM ----
+
+
+@app.get("/api/llm/endpoints")
+def api_llm_endpoints():
+    return {"endpoints": llm_client.endpoints(), "last_health": llm_client.last_health()}
+
+
+@app.post("/api/llm/health")
+def api_llm_health():
+    return ai_manager.health()
+
+
+@app.post("/api/devices/{device_id}/ask-tools")
+async def api_ask_tools(device_id: int, body: QueryIn):
+    """Streaming answer with real tool calls (PIDs, DTCs, specs, manual, 3D)."""
+    _device_or_404(device_id)
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question is required")
+    chunks = search_manual(device_id, question, limit=4)
+    context = "\n".join(f"page {hit['page_num']} ({hit['section_heading']}): {hit['snippet']}" for hit in chunks)
+    return await answer_with_tools(device_id, question, context)
+
+
 async def _handle_ws_message(device_id: int, payload: dict) -> None:
     kind = payload.get("type")
     if kind == "ping":
@@ -576,6 +1090,16 @@ async def _handle_ws_message(device_id: int, payload: dict) -> None:
 async def ws_garage(websocket: WebSocket, device_id: int):
     await websocket.accept()
     slot = bus.register(device_id)
+    device = db.get_device(device_id) or {}
+    bus.set_state(device_id, "active_vehicle", {
+        "id": device_id,
+        "name": device.get("name"),
+        "make": device.get("make"),
+        "model": device.get("model"),
+        "model3d_id": device.get("model3d_id"),
+    })
+    # Mirror the shared state first so a phone joining mid-session is in sync.
+    await websocket.send_json(bus.snapshot_message(device_id))
 
     async def pump() -> None:
         while True:

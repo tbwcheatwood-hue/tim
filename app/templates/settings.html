@@ -21,12 +21,29 @@
     </label>
     <input name="llm_base_url" placeholder="LM Studio base URL" value="{{ settings.get('llm_base_url', '') }}">
     <input name="ollama_url" placeholder="Ollama URL" value="{{ settings.get('ollama_url', '') }}">
+    <label>Model endpoints, in failover order (JSON array of name, base_url, kind)
+      <textarea name="llm_endpoints" rows="4" spellcheck="false" placeholder='[{"name":"LM Studio","base_url":"http://127.0.0.1:1234/v1","kind":"openai"},{"name":"Ollama","base_url":"http://127.0.0.1:11434","kind":"ollama"}]'>{{ settings.get('llm_endpoints', '') }}</textarea>
+    </label>
+    <label>Voice input mode
+      <select name="voice_mode">
+        {% for mode in ["push_to_talk", "hands_free_wake"] %}
+        <option value="{{ mode }}" {% if settings.get("voice_mode", "push_to_talk") == mode %}selected{% endif %}>{{ mode }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <input name="wake_phrase" placeholder="Wake phrase, e.g. hey tim" value="{{ settings.get('wake_phrase', 'hey tim') }}">
+    <input name="vad_floor_dbfs" placeholder="Noise gate floor in dBFS, e.g. -42" value="{{ settings.get('vad_floor_dbfs', '-42') }}" inputmode="decimal">
+    <input name="vad_hangover_ms" placeholder="Hangover milliseconds, e.g. 600" value="{{ settings.get('vad_hangover_ms', '600') }}" inputmode="numeric">
     <input name="obd_port" placeholder="Default serial port" value="{{ settings.get('obd_port', '') }}">
     <input name="obd_baud" placeholder="Baud" value="{{ settings.get('obd_baud', '38400') }}">
     <input name="obd_host" placeholder="Wi-Fi ELM host" value="{{ settings.get('obd_host', '') }}">
     <input name="obd_tcp_port" placeholder="TCP port" value="{{ settings.get('obd_tcp_port', '35000') }}">
     <button class="tactile olive" type="submit">Save</button>
   </form>
+  <div class="row">
+    <button id="check-endpoints" class="tactile" type="button">Check endpoints</button>
+  </div>
+  <ul id="llm-health"></ul>
   <h2>Detected on this host</h2>
   <ul>
     {% for key, value in features.items() %}
@@ -48,6 +65,24 @@
       body: JSON.stringify(payload),
     });
     if (response.ok) form.insertAdjacentHTML("beforeend", "<p class='muted'>Saved.</p>");
+  });
+  document.getElementById("check-endpoints").addEventListener("click", async () => {
+    const list = document.getElementById("llm-health");
+    list.innerHTML = "<li>Probing...</li>";
+    const response = await fetch("/api/llm/health", { method: "POST" });
+    list.innerHTML = "";
+    if (!response.ok) {
+      list.innerHTML = "<li>Health probe failed.</li>";
+      return;
+    }
+    const data = await response.json();
+    (data.endpoints || []).forEach((row) => {
+      const item = document.createElement("li");
+      const latency = row.latency_ms == null ? "-" : `${row.latency_ms} ms`;
+      item.textContent = `${row.ok ? "OK" : "DOWN"} ${row.name} (${row.kind}) ${row.base_url} ${latency} ${row.detail || ""}`;
+      list.append(item);
+    });
+    if (!(data.endpoints || []).length) list.innerHTML = "<li>No endpoint is configured yet.</li>";
   });
 </script>
 {% endblock %}
