@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ device.name }} — Telemetry and Interface Module (T.I.M.){% endblock %}
+{% block body_attrs %}data-device-id="{{ device.id }}" data-model="{{ device.model3d_id }}" data-custom="{{ device.custom_model or '' }}" data-hud="{{ 1 if hud else 0 }}"{% endblock %}
+{% block body %}
+<section class="library-panels">
+  <article class="panel">
+    <h2>Service manuals</h2>
+    <ul id="manual-list"></ul>
+    <form id="manual-upload" class="stack">
+      <input id="manual-file" type="file" accept="application/pdf,.pdf">
+      <button class="tactile" type="submit">Upload PDF</button>
+    </form>
+  </article>
+  <article class="panel">
+    <h2>Verified specs</h2>
+    <ul id="spec-list"></ul>
+  </article>
+  <article class="panel">
+    <h2>OBD-II adapter</h2>
+    <form id="obd-form" class="stack">
+      <select name="mode">
+        <option value="simulator">Driveway simulator</option>
+        <option value="serial">USB serial ELM327</option>
+        <option value="rfcomm">Bluetooth RFCOMM</option>
+        <option value="tcp">Wi-Fi TCP</option>
+        <option value="auto">Auto</option>
+      </select>
+      <input name="port" placeholder="Serial port, e.g. /dev/ttyUSB0">
+      <input name="baud" value="38400" inputmode="numeric">
+      <input name="host" placeholder="Wi-Fi adapter host">
+      <input name="tcp_port" value="35000" inputmode="numeric">
+      <button class="tactile" type="submit">Connect</button>
+    </form>
+    <p id="obd-link" class="muted">Simulator ready</p>
+  </article>
+</section>
+<div class="shell">
+  <section class="stage">
+    <div class="stage-bar">
+      <button id="hud-toggle" class="tactile copper" type="button">Launch T.I.M. HUD</button>
+      <label>Explode <input id="explode" type="range" min="0" max="100" value="0"></label>
+      <button class="tactile" type="button" data-view="solid">Solid</button>
+      <button class="tactile" type="button" data-view="xray">X-Ray</button>
+      <button class="tactile" type="button" data-view="wireframe">Blueprint</button>
+      <button id="torque-btn" class="tactile" type="button">Torque sequence</button>
+      <select id="assembly" aria-label="Assembly">
+        <option value="inline4_engine">Inline-4 DOHC</option>
+        <option value="brake_suspension">Brake and suspension</option>
+        <option value="home_plumbing_hvac">Utility mechanical</option>
+      </select>
+    </div>
+    <div class="stage-split">
+      <canvas id="lab"></canvas>
+      <div id="pdf-dock" hidden></div>
+    </div>
+  </section>
+  <aside class="rail">
+    <button id="ptt" class="tactile lav ptt" type="button">Push to talk</button>
+    <canvas id="voice-wave" width="300" height="54"></canvas>
+    <p id="voice-state" data-state="idle">idle</p>
+    <p id="transcript">T.I.M. is listening for a typed command or the push-to-talk key.</p>
+    <form id="command-form" class="row">
+      <input id="command-text" placeholder="explode the engine to 60%" autocomplete="off">
+      <button class="tactile" type="submit">Send</button>
+    </form>
+    <p class="muted">Space talks. H launches the HUD. Drop a GLB on the lab.</p>
+    <div id="diagnosis"></div>
+  </aside>
+</div>
+<footer class="gauges">
+  <div class="gauge"><span>RPM</span><strong id="g-rpm">--</strong></div>
+  <div class="gauge"><span>COOLANT</span><strong id="g-coolant">--</strong></div>
+  <div class="gauge"><span>STFT</span><strong id="g-stft">--</strong></div>
+  <div class="trim-track" aria-hidden="true"><div id="trim-bar"></div></div>
+  <div class="gauge"><span>LTFT</span><strong id="g-ltft">--</strong></div>
+  <canvas id="o2-spark" width="180" height="48" aria-label="O2 waveform"></canvas>
+  <div class="gauge"><span>TIMING</span><strong id="g-timing">--</strong></div>
+  <div class="gauge"><span>BATT</span><strong id="g-battery">--</strong></div>
+  <div class="gauge"><span>KM/H</span><strong id="g-speed">--</strong></div>
+  <div class="gauge"><span>LOAD</span><strong id="g-load">--</strong></div>
+  <div id="dtc-pills" class="row"></div>
+  <button id="snapshot-btn" class="tactile olive" type="button">Snapshot &amp; Diagnose</button>
+  <button id="clear-btn" class="tactile" type="button">Clear fault</button>
+  <label>Demo sim
+    <select id="scenario-select">
+      {% for key, summary in scenarios.items() %}
+      <option value="{{ key }}">{{ key }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button id="sim-start" class="tactile" type="button">Run demo</button>
+</footer>
+<aside id="part-card" class="part-card" hidden>
+  <div class="row">
+    <h2 id="part-title">Part</h2>
+    <button id="part-close" class="tactile" type="button">Close</button>
+  </div>
+  <div id="part-body"></div>
+  <div class="row">
+    <button id="open-manual" class="tactile olive" type="button">Open in Service Manual</button>
+    <button id="edit-hotspot" class="tactile" type="button">Edit Hotspot Binding</button>
+  </div>
+  <form id="hotspot-form" class="stack" hidden>
+    <input name="display_name" placeholder="Display name">
+    <input name="subsystem" placeholder="Subsystem">
+    <input name="spec_query" placeholder="Spec query">
+    <input name="manual_page" placeholder="Manual page" inputmode="numeric">
+    <input name="part_number" placeholder="Part number">
+    <input name="service_interval" placeholder="Service interval">
+    <input name="dtc_codes" placeholder="DTC codes, comma separated">
+    <button class="tactile lav" type="submit">Save binding</button>
+  </form>
+</aside>
+<script type="importmap">
+{ "imports": { "three": "/static/vendor/three/three.module.min.js" } }
+</script>
+<script type="module" src="/static/js/device-extensions.js"></script>
+{% endblock %}

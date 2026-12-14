@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Service manual — Telemetry and Interface Module (T.I.M.){% endblock %}
+{% block body %}
+<main class="library">
+  <h1>{{ device.name }} manual</h1>
+  <p><a href="/devices/{{ device.id }}">Back to T.I.M.</a></p>
+  {% if manuals %}
+  <label>Manual
+    <select id="manual-pick">
+      {% for manual in manuals %}
+      <option value="{{ manual.id }}" {% if manual.id == manual_id %}selected{% endif %}>{{ manual.filename }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <div id="viewer"></div>
+  {% else %}
+  <p>No PDF is stored for this device yet.</p>
+  {% endif %}
+</main>
+{% if manuals %}
+<script type="module">
+import { openManual } from "/static/js/manual-pane.js";
+const viewer = document.getElementById("viewer");
+const pick = document.getElementById("manual-pick");
+const params = new URLSearchParams(location.search);
+async function show() {
+  const page = Number(params.get("page") || "{{ page }}");
+  await openManual(viewer, `/api/manuals/${pick.value}/file`, page, params.get("highlight") || "");
+}
+pick.addEventListener("change", show);
+show();
+</script>
+{% endif %}
+{% endblock %}

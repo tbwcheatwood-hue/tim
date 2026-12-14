@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Telemetry and Interface Module (T.I.M.){% endblock %}</title>
+  <meta name="application-name" content="Telemetry and Interface Module (T.I.M.)">
+  <meta name="theme-color" content="#0b0d10">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon-192.png">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body {% block body_attrs %}{% endblock %}>
+  <header class="topbar">
+    <div class="brand">T.I.M.</div>
+    <div class="brand-full">Telemetry and Interface Module (T.I.M.)</div>
+    <nav>
+      <a href="/">Library</a>
+      <a href="/settings">Settings</a>
+    </nav>
+  </header>
+  {% block body %}{% endblock %}
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>

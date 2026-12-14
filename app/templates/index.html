@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Telemetry and Interface Module (T.I.M.){% endblock %}
+{% block body %}
+<main class="library">
+  <h1>Telemetry and Interface Module (T.I.M.)</h1>
+  <p class="muted">Local device library, service manuals, and the shop-floor copilot. Nothing leaves this machine.</p>
+  <div class="row">
+    <button id="load-demo" class="tactile copper" type="button">Load driveway demo</button>
+  </div>
+  <section class="device-grid" aria-label="Devices">
+    {% for device in devices %}
+    <article class="device-card">
+      <h2>{{ device.name }}</h2>
+      <p class="muted">{{ device.year or "" }} {{ device.make or "" }} {{ device.model or "" }} {{ device.engine_code or "" }}</p>
+      <div class="row">
+        <a href="/devices/{{ device.id }}">Open</a>
+        <a href="/devices/{{ device.id }}?hud=1">T.I.M. HUD</a>
+      </div>
+    </article>
+    {% else %}
+    <p>No devices yet. Create one or load the driveway demo.</p>
+    {% endfor %}
+  </section>
+  <h2>New device</h2>
+  <form id="create-device" class="stack">
+    <input name="name" placeholder="Name" required>
+    <select name="kind">
+      <option value="vehicle">Vehicle</option>
+      <option value="brake">Brake corner</option>
+      <option value="home">Home mechanical</option>
+    </select>
+    <input name="year" placeholder="Year" inputmode="numeric">
+    <input name="make" placeholder="Make">
+    <input name="model" placeholder="Model">
+    <input name="engine_code" placeholder="Engine code">
+    <button class="tactile olive" type="submit">Create device</button>
+  </form>
+</main>
+<script>
+  document.getElementById("load-demo").addEventListener("click", async () => {
+    const response = await fetch("/api/demo/seed", { method: "POST" });
+    const data = await response.json();
+    location.href = data.hud_path;
+  });
+  document.getElementById("create-device").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const payload = {
+      name: form.name.value,
+      kind: form.kind.value,
+      year: form.year.value ? Number(form.year.value) : null,
+      make: form.make.value || null,
+      model: form.model.value || null,
+      engine_code: form.engine_code.value || null,
+    };
+    const response = await fetch("/api/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const device = await response.json();
+    location.href = "/devices/" + device.id;
+  });
+</script>
+{% endblock %}

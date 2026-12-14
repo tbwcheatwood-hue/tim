@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Settings — Telemetry and Interface Module (T.I.M.){% endblock %}
+{% block body %}
+<main class="library">
+  <h1>Telemetry and Interface Module (T.I.M.)</h1>
+  <p class="muted">Local speech and adapter settings. Missing optional libraries leave the driveway simulator and typed commands working.</p>
+  <form id="settings-form" class="stack">
+    <label>Whisper model
+      <select name="whisper_model">
+        {% for model in ["tiny.en", "base.en", "small.en"] %}
+        <option value="{{ model }}" {% if settings.get("whisper_model", "base.en") == model %}selected{% endif %}>{{ model }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>TTS engine
+      <select name="tts_engine">
+        {% for engine in ["auto", "piper", "kokoro", "espeak", "synth"] %}
+        <option value="{{ engine }}" {% if settings.get("tts_engine", "auto") == engine %}selected{% endif %}>{{ engine }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <input name="llm_base_url" placeholder="LM Studio base URL" value="{{ settings.get('llm_base_url', '') }}">
+    <input name="ollama_url" placeholder="Ollama URL" value="{{ settings.get('ollama_url', '') }}">
+    <input name="obd_port" placeholder="Default serial port" value="{{ settings.get('obd_port', '') }}">
+    <input name="obd_baud" placeholder="Baud" value="{{ settings.get('obd_baud', '38400') }}">
+    <input name="obd_host" placeholder="Wi-Fi ELM host" value="{{ settings.get('obd_host', '') }}">
+    <input name="obd_tcp_port" placeholder="TCP port" value="{{ settings.get('obd_tcp_port', '35000') }}">
+    <button class="tactile olive" type="submit">Save</button>
+  </form>
+  <h2>Detected on this host</h2>
+  <ul>
+    {% for key, value in features.items() %}
+    <li>{{ key }}: {{ value }}</li>
+    {% endfor %}
+  </ul>
+</main>
+<script>
+  document.getElementById("settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const payload = {};
+    for (const element of form.elements) {
+      if (element.name) payload[element.name] = element.value;
+    }
+    const response = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (response.ok) form.insertAdjacentHTML("beforeend", "<p class='muted'>Saved.</p>");
+  });
+</script>
+{% endblock %}
