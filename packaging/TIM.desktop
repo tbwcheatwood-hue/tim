@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.1
+Type=Application
+Name=T.I.M.
+GenericName=Shop Floor Copilot
+Comment=Telemetry and Interface Module — local check-engine copilot for manuals, OBD, and the 3D lab
+Exec=__TIM_BIN__
+TryExec=__TIM_BIN__
+Icon=__TIM_ICON__
+Terminal=false
+Categories=Utility;
+Keywords=tim;obd;telemetry;engine;check-engine;manual;shop;
+StartupNotify=true

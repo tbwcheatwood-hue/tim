@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Open Telemetry and Interface Module (T.I.M.). Starts the local server when it is not already up.
+set -euo pipefail
+
+DEFAULT_ROOT="__TIM_ROOT__"
+if [[ -n "${TIM_ROOT:-}" && -f "${TIM_ROOT}/app/main.py" ]]; then
+  ROOT="$TIM_ROOT"
+elif [[ -f "${DEFAULT_ROOT}/app/main.py" ]]; then
+  ROOT="$DEFAULT_ROOT"
+elif [[ -f "$(dirname "$0")/../app/main.py" ]]; then
+  ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+else
+  echo "T.I.M. project was not found. Set TIM_ROOT to the checkout." >&2
+  exit 1
+fi
+
+URL="http://127.0.0.1:8844/"
+HEALTH="${URL}api/health"
+LOG="$ROOT/data/tim.log"
+PYTHON="$ROOT/.venv/bin/python"
+
+open_app() {
+  local target="$URL"
+  local device_id=""
+  if [[ -x "$PYTHON" ]]; then
+    device_id="$(curl -fsS --max-time 2 "${URL}api/devices" | "$PYTHON" -c 'import json,sys
+try:
+    rows=json.load(sys.stdin)
+except Exception:
+    rows=[]
+print(rows[0]["id"] if rows else "")' 2>/dev/null || true)"
+  fi
+  if [[ -n "$device_id" ]]; then
+    target="${URL}devices/${device_id}?hud=1"
+  fi
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$target" >/dev/null 2>&1 || true
+  else
+    echo "$target"
+  fi
+}
+
+if curl -fsS --max-time 1 "$HEALTH" >/dev/null 2>&1; then
+  open_app
+  exit 0
+fi
+
+if [[ ! -x "$PYTHON" ]]; then
+  echo "T.I.M. has no virtualenv at $PYTHON" >&2
+  echo "From the project directory: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+  exit 1
+fi
+
+mkdir -p "$ROOT/data"
+nohup "$PYTHON" "$ROOT/scripts/run_tim.py" --demo >>"$LOG" 2>&1 &
+for _ in $(seq 1 50); do
+  if curl -fsS --max-time 1 "$HEALTH" >/dev/null 2>&1; then
+    open_app
+    exit 0
+  fi
+  sleep 0.2
+done
+
+echo "T.I.M. did not answer on ${URL}. See ${LOG}." >&2
+exit 1
