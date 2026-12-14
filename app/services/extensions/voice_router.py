@@ -87,6 +87,74 @@ def _manual(action: str, response: str, page: int | None = None, highlight: str 
     }
 
 
+# ------------------------------------------------------------- new intents ----
+#
+# These resolve before any model, so a mechanic with both hands inside an engine
+# bay can step a diagnostic tree, move the camera, or start a recording in
+# under 100 ms.
+
+_TREE_COMMANDS: tuple[tuple[str, str, str], ...] = (
+    (r"\b(mark|set)\s+(it\s+|that\s+)?passed\b|\bstep passed\b|\bthat passed\b", "pass", "Marked the step as passed."),
+    (r"\b(mark|set)\s+(it\s+|that\s+)?failed\b|\bstep failed\b|\bthat failed\b", "fail", "Marked the step as failed."),
+    (r"\b(previous|prev)\s+step\b|\bgo\s+back\s+(a\s+)?step\b", "prev", "Previous step."),
+    (r"\bnext\s+step\b", "next", "Next step."),
+    (r"\b(restart|start\s+over)\s+(the\s+)?(tree|diagnosis)\b", "restart", "Restarting the tree."),
+)
+
+
+def _tree_command(lowered: str) -> dict | None:
+    for pattern, command, response in _TREE_COMMANDS:
+        if re.search(pattern, lowered):
+            return {
+                "intent_type": "diagnostic_tree",
+                "needs_query": False,
+                "response_text": response,
+                "action": {"type": "tree", "command": command},
+            }
+    if re.search(r"\bsay that again\b|\brepeat that\b", lowered) or re.search(
+        r"\brepeat\b.*\b(torque|spec)\b", lowered
+    ):
+        return {
+            "intent_type": "diagnostic_tree",
+            "needs_query": False,
+            "response_text": "Repeating the torque spec.",
+            "action": {"type": "tree_repeat", "command": "repeat"},
+        }
+    return None
+
+
+def _recording_command(lowered: str) -> dict | None:
+    if re.search(r"\bstart\s+(the\s+)?recording\b", lowered):
+        return {
+            "intent_type": "obd",
+            "needs_query": False,
+            "response_text": "Recording live telemetry.",
+            "action": {"type": "obd", "command": "record_start"},
+        }
+    if re.search(r"\bstop\s+(the\s+)?recording\b", lowered):
+        return {
+            "intent_type": "obd",
+            "needs_query": False,
+            "response_text": "Recording stopped.",
+            "action": {"type": "obd", "command": "record_stop"},
+        }
+    return None
+
+
+def _lab3d(command: str, response: str, explode: float | None = None, part_id: str | None = None) -> dict:
+    action: dict = {"type": "lab3d", "command": command}
+    if explode is not None:
+        action["explode"] = max(0.0, min(1.0, explode))
+    if part_id:
+        action["part_id"] = part_id
+    return {
+        "intent_type": "lab3d",
+        "needs_query": False,
+        "response_text": response,
+        "action": action,
+    }
+
+
 def route(text: str) -> dict:
     raw = " ".join((text or "").split())
     lowered = raw.lower().strip()
@@ -97,6 +165,18 @@ def route(text: str) -> dict:
             "response_text": "I did not hear a command.",
             "action": {"type": "none"},
         }
+
+    tree = _tree_command(lowered)
+    if tree:
+        return tree
+    recording = _recording_command(lowered)
+    if recording:
+        return recording
+
+    if re.search(r"\b(explode|expand|open)\s+(the\s+)?view\b", lowered):
+        return _lab3d("explode", "Exploding the view.", explode=0.65)
+    if re.search(r"\b(reset|recentre|recenter)\s+(the\s+)?(view|camera)\b", lowered):
+        return _lab3d("reset", "View reset.")
 
     if re.search(r"\b(explode|blow apart)\b", lowered):
         percent = re.search(r"(\d{1,3})\s*(?:%|percent)", lowered)
@@ -127,13 +207,17 @@ def route(text: str) -> dict:
     if isolate:
         mesh, torque = match_part(isolate.group(1))
         target = mesh or re.sub(r"[^a-z0-9]+", "_", isolate.group(1).strip()).strip("_")
-        return _scene(f"Isolating {target.replace('_', ' ')}.", isolate=target, focus=target, torque=torque, explode=0.45)
+        result = _scene(f"Isolating {target.replace('_', ' ')}.", isolate=target, focus=target, torque=torque, explode=0.45)
+        result["action"]["lab3d"] = {"type": "lab3d", "command": "focus", "part_id": target, "explode": 0.45}
+        return result
 
     focus = re.search(r"\bfocus(?:\s+on)?\s+(?:the\s+)?(.+)$", lowered)
     if focus:
         mesh, torque = match_part(focus.group(1))
         target = mesh or re.sub(r"[^a-z0-9]+", "_", focus.group(1).strip()).strip("_")
-        return _scene(f"Focusing on {target.replace('_', ' ')}.", focus=target, torque=torque)
+        result = _scene(f"Focusing on {target.replace('_', ' ')}.", focus=target, torque=torque)
+        result["action"]["lab3d"] = {"type": "lab3d", "command": "focus", "part_id": target}
+        return result
 
     if re.search(r"\bpull codes\b", lowered) or re.search(r"\b(read|scan)\s+(the\s+)?(codes|dtcs)\b", lowered):
         return _obd("pull_codes", "Pulling codes.")

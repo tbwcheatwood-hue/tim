@@ -43,6 +43,9 @@ function addPart(THREE, root, mats, spec) {
   if (spec.rot) mesh.rotation.set(spec.rot[0], spec.rot[1], spec.rot[2]);
   mesh.userData.selectable = true;
   mesh.userData.explode = new THREE.Vector3(...(spec.explode || [0, 0, 0]));
+  // Explicit vectors win over the lab's centroid-derived ones, including an
+  // explicit [0, 0, 0] for a part that must stay put.
+  mesh.userData.explodeExplicit = Array.isArray(spec.explode);
   mesh.userData.home = mesh.position.clone();
   mesh.userData.shell = !!spec.shell;
   mesh.userData.internal = !!spec.internal;

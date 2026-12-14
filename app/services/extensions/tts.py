@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import wave
 from pathlib import Path
 
@@ -221,3 +222,133 @@ def play_on_host(wav_bytes: bytes) -> str | None:
         command = [player, "-q", path]
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return player
+
+
+# ------------------------------------------------------- playback control ----
+#
+# Barge-in means the mechanic can talk over T.I.M. and be heard at once. The
+# active player process is tracked so a speech start ends it inside 100 ms
+# instead of letting the sentence finish.
+
+cancel_event = threading.Event()
+_playback_lock = threading.Lock()
+_playback: dict = {"proc": None, "pid": None, "path": None}
+_barge_in_installed = False
+
+
+def _spawn(player: str, path: str) -> subprocess.Popen:
+    command = [player, path]
+    if Path(player).name == "aplay":
+        command = [player, "-q", path]
+    return subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def is_speaking() -> bool:
+    """True while a tracked host player process is still running."""
+    with _playback_lock:
+        proc = _playback.get("proc")
+    if proc is None:
+        return False
+    return proc.poll() is None
+
+
+def stop_immediately() -> dict:
+    """Ends any host playback now: terminate, then kill after a short grace."""
+    cancel_event.set()
+    with _playback_lock:
+        proc = _playback.get("proc")
+        pid = _playback.get("pid")
+        _playback.update({"proc": None, "pid": None, "path": None})
+    stopped = False
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=0.15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            stopped = True
+        except Exception:  # noqa: BLE001 -- the process may already be gone
+            stopped = False
+    return {"stopped": stopped, "pid": pid}
+
+
+def play(
+    wav: bytes | None = None,
+    text: str | None = None,
+    engine: str = "auto",
+    device_id: int | None = None,
+) -> dict:
+    """Plays speech on the host and tracks it for instant cancellation."""
+    cancel_event.clear()
+    if wav is None:
+        if not text:
+            return {"playing": False, "player": None, "pid": None, "detail": "No speech to play"}
+        wav = render_speech(text, engine=engine)
+    player = shutil.which("pw-play") or shutil.which("paplay") or shutil.which("aplay")
+    if player is None:
+        return {
+            "playing": False,
+            "player": None,
+            "pid": None,
+            "detail": "No host audio player is installed (pw-play, paplay, or aplay).",
+        }
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+        handle.write(wav)
+        path = handle.name
+    if cancel_event.is_set():
+        Path(path).unlink(missing_ok=True)
+        return {"playing": False, "player": player, "pid": None, "detail": "Cancelled before playback"}
+    try:
+        proc = _spawn(player, path)
+    except OSError as exc:
+        Path(path).unlink(missing_ok=True)
+        return {"playing": False, "player": player, "pid": None, "detail": str(exc)}
+    with _playback_lock:
+        _playback.update({"proc": proc, "pid": proc.pid, "path": path})
+
+    def _reap() -> None:
+        try:
+            proc.wait(timeout=180)
+        except Exception:  # noqa: BLE001
+            pass
+        with _playback_lock:
+            if _playback.get("proc") is proc:
+                _playback.update({"proc": None, "pid": None, "path": None})
+        Path(path).unlink(missing_ok=True)
+        if device_id is not None:
+            try:
+                from app.services import runtime
+                from app.services.garage_bus import bus
+
+                runtime.schedule(
+                    bus.publish(device_id, {"type": "voice_state", "device_id": int(device_id), "state": "idle"})
+                )
+            except Exception:  # noqa: BLE001 -- status is best-effort
+                pass
+
+    threading.Thread(target=_reap, daemon=True).start()
+    return {"playing": True, "player": player, "pid": proc.pid, "device_id": device_id}
+
+
+def _barge_in_listener(device_id: int, message: dict) -> None:
+    """Bus observer: the first frame of speech ends any active playback."""
+    try:
+        kind = (message or {}).get("type")
+        if kind == "vad_speech_start":
+            stop_immediately()
+        elif kind == "voice_state" and message.get("state") == "listening" and is_speaking():
+            stop_immediately()
+    except Exception:  # noqa: BLE001 -- a listener must never break the bus
+        return
+
+
+def install_barge_in() -> dict:
+    """Registers the barge-in listener once. Safe to call from anywhere."""
+    global _barge_in_installed
+    from app.services.garage_bus import bus
+
+    if not _barge_in_installed:
+        bus.add_listener(_barge_in_listener)
+        _barge_in_installed = True
+    return {"installed": _barge_in_installed, "listener": "vad_speech_start"}

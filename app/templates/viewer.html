@@ -19,13 +19,15 @@
 </main>
 {% if manuals %}
 <script type="module">
-import { openManual } from "/static/js/manual-pane.js";
+import { openManual, setManualContext } from "/static/js/manual-pane.js";
 const viewer = document.getElementById("viewer");
 const pick = document.getElementById("manual-pick");
 const params = new URLSearchParams(location.search);
+setManualContext({ deviceId: "{{ device.id }}", manualId: pick.value });
 async function show() {
   const page = Number(params.get("page") || "{{ page }}");
   const highlight = params.get("q") || params.get("highlight") || "{{ highlight }}";
+  setManualContext({ deviceId: "{{ device.id }}", manualId: pick.value });
   await openManual(viewer, `/api/manuals/${pick.value}/file`, page, highlight);
 }
 pick.addEventListener("change", show);

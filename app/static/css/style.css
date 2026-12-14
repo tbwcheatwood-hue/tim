@@ -118,6 +118,130 @@ button.ptt { min-width: 100%; min-height: 52px; font-size: 1.05rem; }
 }
 .part-card[hidden] { display: none; }
 
+/* ------------------------------------------------ shop tools and scope ---- */
+
+.build-tools { background: #0c0f13; border-top: 1px solid var(--line); padding: 10px 16px 18px; }
+.tab-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.tab-bar button.active {
+  border-color: var(--copper);
+  box-shadow: inset 0 0 0 1px var(--copper), 0 2px 0 #07080a;
+  color: #ffd9bd;
+}
+.tab-panels { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.tab-panel { display: grid; gap: 10px; }
+.tab-panel[hidden] { display: none; }
+.panel-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.panel-head h3 { margin: 0; font-size: 1rem; }
+#scope {
+  width: 100%;
+  height: auto;
+  display: block;
+  background: #090b0f;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  touch-action: none;
+}
+.scope-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  background: #10151a;
+  border-radius: 99px;
+  padding: 4px 11px;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+.channel .swatch { width: 11px; height: 11px; border-radius: 3px; background: currentColor; }
+.channel.off { opacity: 0.4; text-decoration: line-through; }
+#scope-readout { font-family: "DejaVu Sans Mono", ui-monospace, monospace; font-size: 0.85rem; }
+
+.ledger-table, .spec-table, .interval-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+.ledger-table th, .ledger-table td,
+.spec-table th, .spec-table td,
+.interval-table th, .interval-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.ledger-table th, .spec-table th, .interval-table th { color: var(--muted); font-weight: 600; font-size: 0.78rem; letter-spacing: 0.08em; }
+
+.badge {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 2px 9px;
+  font-size: 0.74rem;
+  letter-spacing: 0.04em;
+}
+.badge-ok { color: var(--olive); border-color: var(--olive); }
+.badge-due_soon { color: var(--amber); border-color: var(--amber); }
+.badge-overdue { color: var(--red); border-color: var(--red); }
+
+.diag-step { display: grid; gap: 6px; background: #10151a; border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.diag-actions, .replay-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.assistant-stream { white-space: pre-wrap; }
+
+/* --------------------------------------------------------- garage HUD ---- */
+
+.hud-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  gap: 12px;
+  padding: 18px;
+  background: #090b0f;
+  overflow: auto;
+}
+.hud-overlay[hidden] { display: none; }
+.hud-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.hud-card { background: #0e1216; border: 2px solid #1d242c; border-radius: 16px; padding: 10px 14px; }
+.hud-card.warn { border-color: var(--amber); }
+.hud-card.critical { border-color: var(--red); animation: hud-pulse 1.1s infinite; }
+.hud-label { display: block; color: var(--muted); font-size: 0.8rem; letter-spacing: 0.16em; }
+.hud-value {
+  display: block;
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: clamp(2rem, 5vw, 4.5rem);
+  font-weight: 700;
+  line-height: 1.05;
+}
+#hud-scope { width: 100%; height: auto; background: #06080a; border-radius: 12px; }
+.hud-alerts { display: flex; flex-wrap: wrap; gap: 8px; font-size: 1.05rem; }
+.hud-captions {
+  min-height: 3.2rem;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--lav);
+  font-size: clamp(1.1rem, 2.2vw, 1.8rem);
+}
+#hud-exit { justify-self: start; }
+@keyframes hud-pulse { 50% { border-color: #7a1a18; } }
+
+/* --------------------------------------------------------- manual pane ---- */
+
+.manual-stage { position: relative; background: #090b0f; border-radius: 10px; overflow: auto; }
+.manual-text-layer { position: absolute; inset: 0; line-height: 1; }
+.manual-hit { background: rgba(179, 136, 255, 0.35); border-radius: 3px; }
+.manual-pins { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; }
+.manual-pins-label { color: var(--muted); font-size: 0.76rem; letter-spacing: 0.1em; }
+.manual-pin, .manual-pin-add {
+  border: 1px solid var(--line);
+  background: #10151a;
+  border-radius: 99px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.manual-pin-add { color: var(--olive); border-color: var(--olive); }
+
 body.hud-mode { overflow: hidden; }
 body.hud-mode .topbar, body.hud-mode .library-panels { display: none; }
 body.hud-mode .shell {
@@ -129,6 +253,7 @@ body.hud-mode .stage-split { height: 100%; }
 body.hud-mode .stage-split canvas { min-height: 0; height: 100%; }
 body.hud-mode .gauges { height: 168px; position: sticky; bottom: 0; }
 body.hud-mode .part-card { top: 12px; }
+body.hud-mode .build-tools { display: none; }
 
 @media (max-width: 900px) {
   .shell, body.hud-mode .shell { grid-template-columns: 1fr; height: auto; }
@@ -138,4 +263,7 @@ body.hud-mode .part-card { top: 12px; }
   .stage-split canvas { min-height: 52vh; }
   button.tactile, button.ptt, select, input { min-height: 48px; }
   .part-card { top: auto; bottom: 12px; }
+  .hud-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+  .hud-overlay { padding: 10px; }
+  #scope { min-height: 220px; }
 }
