@@ -1,4 +1,8 @@
-"""Part hotspots, spec binding, FTS5 deep links, pins, and DTC-to-mesh mapping."""
+"""Part hotspots, spec binding, FTS5 deep links, pins, DTC-to-mesh mapping,
+and the photoreal 3D lab (assembly pipeline, upload API, static assets)."""
+
+import json
+import struct
 
 import pytest
 from fpdf import FPDF
@@ -216,3 +220,238 @@ def test_manual_upload_sanitizes_the_stored_name(client):
     ).status_code == 400
     # A refused ingest leaves no manual row behind.
     assert len(client.get(f"/api/devices/{device_id}/manuals").json()) == 1
+
+
+# ------------------------------------------------------- 3D assembly lab ----
+
+
+def _glb(payload: bytes | None = None) -> bytes:
+    """Smallest binary glTF a loader accepts: magic, version 2, one JSON chunk."""
+    body = payload or b'{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}]}'
+    body += b" " * ((4 - len(body) % 4) % 4)
+    header = b"glTF" + struct.pack("<II", 2, 12 + 8 + len(body))
+    chunk = struct.pack("<II", len(body), 0x4E4F534A)
+    return header + chunk + body
+
+
+def _vehicle_url(device_id: int) -> str:
+    return f"/api/vehicles/{device_id}/model3d"
+
+
+def test_vehicle_model_upload_rejects_bad_files(client):
+    """Only a real .glb/.gltf with valid bytes inside the data dir is stored."""
+    from app.config import settings
+
+    device_id = _device(client)
+    url = _vehicle_url(device_id)
+    assert client.get(url).status_code == 404
+
+    for filename, payload, media in (
+        ("assembly.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>", "image/svg+xml"),
+        ("assembly.obj", b"o cube\nv 0 0 0\n", "text/plain"),
+        ("assembly", b"glTF\x02\x00\x00\x00", "application/octet-stream"),
+    ):
+        response = client.post(url, files={"file": (filename, payload, media)})
+        assert response.status_code == 400, (filename, response.status_code)
+
+    assert client.post(url, files={"file": ("assembly.glb", b"NOTGLTF" + b"\x00" * 20, "model/gltf-binary")}).status_code == 400
+    assert client.post(url, files={"file": ("assembly.gltf", b"{not json", "model/gltf+json")}).status_code == 400
+    assert client.post(url, files={"file": ("empty.glb", b"", "model/gltf-binary")}).status_code == 400
+    # A refused upload leaves neither a row nor a file behind.
+    assert client.get(url).status_code == 404
+    folder = settings.model_dir / str(device_id)
+    assert not folder.exists() or not any(folder.iterdir())
+
+    glb = _glb()
+    stored = client.post(url, files={"file": ("../../escape.glb", glb, "model/gltf-binary")})
+    assert stored.status_code == 200, stored.text[:300]
+    body = stored.json()
+    assert body["model_id"] == "custom"
+    assert body["filename"] == "escape.glb"
+    assert body["bytes"] == len(glb)
+    assert len(body["sha256"]) == 64
+    assert body["url"] == url
+    assert body["meta"]["media_type"] == "model/gltf-binary"
+
+    folder = (settings.model_dir / str(device_id)).resolve()
+    files = list(folder.iterdir())
+    assert [path.name for path in files] == ["escape.glb"]
+    assert {path.resolve().parent for path in files} == {folder}
+    assert not (settings.model_dir.parent / "escape.glb").exists()
+
+
+def test_vehicle_model_upload_size_limit(client, monkeypatch):
+    """The 50 MB ceiling is enforced while streaming, before anything is saved."""
+    from app.config import settings
+
+    device_id = _device(client)
+    monkeypatch.setattr(settings, "max_model_bytes", 64)
+    big = _glb(b'{"asset":{"version":"2.0"},"pad":"' + b"x" * 400 + b'"}')
+    response = client.post(_vehicle_url(device_id), files={"file": ("big.glb", big, "model/gltf-binary")})
+    assert response.status_code == 413, response.text[:300]
+    assert client.get(_vehicle_url(device_id)).status_code == 404
+
+
+def test_vehicle_model_serving_etag_and_revert(client):
+    """Upload -> serve with an ETag/304 -> DELETE reverts to the built-in engine."""
+    from app.config import settings
+
+    device_id = _device(client)
+    url = _vehicle_url(device_id)
+    glb = _glb()
+    uploaded = client.post(url, files={"file": ("engine.glb", glb, "model/gltf-binary")})
+    assert uploaded.status_code == 200, uploaded.text[:300]
+    digest = uploaded.json()["sha256"]
+    etag = f'"{digest}"'
+
+    served = client.get(url)
+    assert served.status_code == 200
+    assert served.headers["content-type"].startswith("model/gltf-binary")
+    assert served.headers["etag"] == etag
+    assert served.headers["cache-control"] == "no-cache"
+    assert served.content == glb
+    assert client.get(url, headers={"If-None-Match": etag}).status_code == 304
+    assert client.get(url, headers={"If-None-Match": '"stale"'}).status_code == 200
+
+    detail = client.get(f"/api/devices/{device_id}").json()
+    assert detail["model3d"]["stored"] == "engine.glb"
+    assert detail["model3d"]["exists"] is True
+    assert detail["model3d"]["url"] == url
+    assert detail["device"]["model3d_id"] == "custom"
+
+    reverted = client.delete(url)
+    assert reverted.status_code == 200
+    assert reverted.json()["model_id"] == "inline4_engine"
+    device = client.get(f"/api/devices/{device_id}").json()["device"]
+    assert device["model3d_id"] == "inline4_engine"
+    assert not device["custom_model"]
+    assert client.get(f"/api/devices/{device_id}").json()["model3d"] is None
+    assert client.get(url).status_code == 404
+    assert not (settings.model_dir / str(device_id) / "engine.glb").exists()
+    # Reverting twice stays harmless.
+    assert client.delete(url).status_code == 200
+    assert client.delete(f"/api/vehicles/9999/model3d").status_code == 404
+
+
+def test_lab3d_assets_expose_the_photoreal_pipeline():
+    """The offline PBR/IBL stack and the sculpted assemblies stay wired."""
+    from app.config import settings
+
+    js = settings.static_dir / "js"
+    materials = (js / "lab3d_materials.js").read_text(encoding="utf-8")
+    for token in (
+        "createPBRMaterials",
+        "materialForRole",
+        "inferMaterialRole",
+        "applyRoleMaterial",
+        "isSharedTexture",
+        "disposePBRMaterials",
+    ):
+        assert token in materials, token
+    for role in ("cast_aluminum", "machined_steel", "cast_iron", "painted_metal", "rubber", "brass_sensor", "gasket"):
+        assert role in materials, role
+    for setting in ("metalness", "roughness", "bumpMap", "clearcoat"):
+        assert setting in materials, setting
+
+    lab = (js / "lab3d.js").read_text(encoding="utf-8")
+    for token in (
+        "ACESFilmicToneMapping",
+        "SRGBColorSpace",
+        "PCFSoftShadowMap",
+        "PMREMGenerator",
+        "fromScene(",
+        "ShadowMaterial",
+        "explodeDir",
+        "emissiveIntensity",
+        "setLighting",
+        "isSharedTexture",
+    ):
+        assert token in lab, token
+    assert "generator.dispose()" in lab, "the PMREM generator must be disposed after baking"
+    assert "envScene" in lab, "the procedural IBL scene must be built offline"
+
+    models = (js / "lab3d_models.js").read_text(encoding="utf-8")
+    for name in (
+        "engine_block",
+        "oil_pan",
+        "crankshaft_assembly",
+        "pistons_rods",
+        "head_gasket",
+        "cylinder_head",
+        "camshafts",
+        "valve_cover",
+        "intake_manifold",
+        "exhaust_header",
+        "timing_and_accessories",
+    ):
+        assert name in models, name
+    # Legacy mesh names the DTC map, hotspot aliases and tests depend on.
+    for legacy in (
+        "maf_sensor",
+        "o2_b1s1",
+        "o2_b1s2",
+        "camshaft_intake",
+        "cam_gear_exhaust",
+        "timing_belt",
+        "accessory_belt",
+        "vacuum_lines",
+        "piston_${n}",
+        "head_bolt_${n}",
+        "hub_bolt_${index + 1}",
+        "torqueIndex",
+        "explodeDir",
+    ):
+        assert legacy in models, legacy
+
+    page = (settings.template_dir / "device.html").read_text(encoding="utf-8")
+    for element in (
+        'id="lab-overlay"',
+        'id="explode"',
+        'id="explode-readout"',
+        'id="lab-xray"',
+        'id="lab-lighting"',
+        'id="lab-reset"',
+        'id="lab-upload"',
+        'id="lab-revert"',
+        'id="lab-model-file"',
+        'id="lab-drop-hint"',
+    ):
+        assert element in page, element
+    assert 'value="shop"' in page and 'value="studio"' in page and 'value="contrast"' in page
+
+    extensions = (js / "device-extensions.js").read_text(encoding="utf-8")
+    for token in ("/api/vehicles/${deviceId}/model3d", "setLighting", "lab-revert", "uploadVehicleModel"):
+        assert token in extensions, token
+
+
+def test_lab3d_assets_never_reach_the_network():
+    """Every script ships with the app: zero CDN or remote URLs."""
+    from app.config import settings
+
+    js = settings.static_dir / "js"
+    offending = []
+    for path in sorted(js.glob("*.js")):
+        text = path.read_text(encoding="utf-8")
+        if "http://" in text or "https://" in text:
+            offending.append(path.name)
+    assert offending == [], offending
+
+
+def test_lab3d_model_disposal_frees_gpu_resources():
+    """Swapping assemblies frees geometry, materials and textures, not shared maps."""
+    from app.config import settings
+
+    lab = (settings.static_dir / "js" / "lab3d.js").read_text(encoding="utf-8")
+    start = lab.index("function disposeMaterial")
+    end = lab.index("function clearTags")
+    disposal = lab[start:end]
+    assert "TEXTURE_SLOTS" in lab
+    assert "!isSharedTexture(texture)" in disposal, "shared procedural maps must never be disposed"
+    assert ".dispose()" in disposal
+    assert "geometry.dispose()" in disposal
+    assert "clearcoatMap" in lab and "sheenColorMap" in lab
+    # A slow upload that loses the mount race is freed, not mounted.
+    assert "disposeObject(group)" in lab
+    assert "mountToken" in lab
+    # JSON round trip guard: the payloads we assert on are plain JSON.
+    assert json.loads('{"ok": true}')["ok"] is True

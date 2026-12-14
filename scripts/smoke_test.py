@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -25,6 +26,7 @@ REQUIRED = [
     "/static/css/style.css",
     "/static/js/lab3d.js",
     "/static/js/lab3d_models.js",
+    "/static/js/lab3d_materials.js",
     "/static/js/device-extensions.js",
     "/static/js/manual-pane.js",
     "/static/vendor/three/three.module.min.js",
@@ -48,6 +50,14 @@ def _pdf() -> bytes:
         pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 8, line, new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())
+
+
+def _glb() -> bytes:
+    """Minimal binary glTF: magic, version 2, one JSON chunk."""
+    payload = b'{"asset":{"version":"2.0"},"scenes":[{"nodes":[]}]}'
+    payload += b" " * ((4 - len(payload) % 4) % 4)
+    header = b"glTF" + struct.pack("<II", 2, 12 + 8 + len(payload))
+    return header + struct.pack("<II", len(payload), 0x4E4F534A) + payload
 
 
 def _json(client, method: str, path: str, **kwargs):
@@ -78,6 +88,25 @@ def main() -> None:
         page = client.get(f"/devices/{device_id}")
         assert page.status_code == 200
         assert "Launch T.I.M. HUD" in page.text
+        assert 'id="lab-overlay"' in page.text
+        assert 'id="lab-lighting"' in page.text
+
+        # 3D assembly: upload, serve with a media type, delete and revert.
+        model_url = f"/api/vehicles/{device_id}/model3d"
+        assert client.get(model_url).status_code == 404
+        stored = client.post(model_url, files={"file": ("engine.glb", _glb(), "model/gltf-binary")})
+        assert stored.status_code == 200, stored.text[:200]
+        assert stored.json()["model_id"] == "custom"
+        assert len(stored.json()["sha256"]) == 64
+        served = client.get(model_url)
+        assert served.status_code == 200
+        assert served.headers["content-type"].startswith("model/gltf-binary")
+        assert served.headers.get("etag"), served.headers
+        assert client.get(f"/api/devices/{device_id}").json()["model3d"]["stored"] == "engine.glb"
+        assert client.get(model_url, headers={"If-None-Match": served.headers["etag"]}).status_code == 304
+        assert client.delete(model_url).json()["model_id"] == "inline4_engine"
+        assert client.get(model_url).status_code == 404
+        assert client.get(f"/api/devices/{device_id}").json()["device"]["model3d_id"] == "inline4_engine"
 
         with client.websocket_connect(f"/ws/garage/{device_id}") as socket:
             snapshot = socket.receive_json()
