@@ -18,9 +18,17 @@ T.I.M. is installed for this user.
 | Application menu | **T.I.M.** under Utilities |
 | Command | `tim` (`~/.local/bin/tim`) |
 
-Click the shortcut or run `tim`. If the server is already up, the browser opens the shop-floor HUD. If it is not, the launcher starts it, seeds the 1998 Honda CR-V B20B driveway demo when that device is missing, and then opens the HUD.
+Click the shortcut or run `tim`. That opens the **T.I.M. window**. It does not open a browser. A second click brings the same window forward.
 
-The server listens on port **8844**. A log is written to `data/tim.log`.
+The window is GTK on Linux, using the WebKitGTK libraries already on the machine. On Windows the same command opens a Qt window (`requirements-desktop.txt`). File, View, zoom, and Save are native menus and dialogs. The shop-floor screens run inside the window. The process listens only on `127.0.0.1:8844` and writes `data/tim.log`.
+
+Install on Windows from the checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+```
+
+That creates **T.I.M.** on the Desktop and in the Start Menu. The icon is the check-engine lamp (`tim.ico`).
 
 Reinstall the shortcut, menu entry, and icon after moving the checkout:
 
@@ -112,14 +120,18 @@ Whisper, when installed, is opened with `local_files_only`, so it will not downl
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/run_tim.py --demo
+.venv/bin/python -m app.desktop
 ```
 
-`--demo` prints a HUD URL for the CR-V and serves on `0.0.0.0:8844`. Omit `--demo` to start with whatever is already in `data/`.
+On Windows, install PySide6 with the desktop requirements and then launch the window with `pythonw` so no console is left open:
 
-```bash
-.venv/bin/python scripts/run_tim.py --host 127.0.0.1 --port 8844
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt -r requirements-desktop.txt
+.venv\Scripts\pythonw -m app.desktop
 ```
+
+`scripts/run_tim.py` still serves the same app on a chosen host and port for tests. The desktop command is the one the shortcut uses, and it binds to localhost only.
 
 Redraw the check-engine icon (512 and 192, used by the page, the PWA, and the launcher):
 
@@ -139,14 +151,15 @@ The suite covers the ring buffer and PID decode, all five driveway scenarios, th
 ## Project layout
 
 ```
-app/                 FastAPI app, SQLite, HUD, vendored Three.js and PDF.js
+app/desktop.py       GTK window on Linux, Qt window on Windows
 app/services/        manuals, specs, diagnosis, OBD, voice, the garage bus
-app/static/icons/    check-engine lamp (192 and 512)
-packaging/           desktop entry template
-scripts/run_tim.py   server
-scripts/tim-launch   shortcut target
+app/static/icons/    check-engine lamp, including tim.ico
+packaging/           Linux desktop entry
+scripts/tim-launch   Linux shortcut target
 scripts/install_local.sh
-scripts/seed_demo.py
+scripts/install_windows.ps1
+scripts/tim-launch.ps1
+scripts/run_tim.py   optional localhost server, no window
 scripts/make_icon.py
 tests/
 ```

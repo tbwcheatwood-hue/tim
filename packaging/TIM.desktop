@@ -11,3 +11,4 @@ Terminal=false
 Categories=Utility;
 Keywords=tim;obd;telemetry;engine;check-engine;manual;shop;
 StartupNotify=true
+StartupWMClass=tim

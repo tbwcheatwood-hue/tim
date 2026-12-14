@@ -99,6 +99,9 @@ def main() -> None:
     for name, size in (("icon-512.png", 512), ("icon-192.png", 192)):
         master.resize((size, size), Image.Resampling.LANCZOS).save(OUT / name)
         print(OUT / name)
+    icon = master.resize((256, 256), Image.Resampling.LANCZOS)
+    icon.save(OUT / "tim.ico", sizes=[(256, 256), (64, 64), (48, 48), (32, 32), (16, 16)])
+    print(OUT / "tim.ico")
 
 
 if __name__ == "__main__":
