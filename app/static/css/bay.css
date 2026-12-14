@@ -1,0 +1,428 @@
+/*
+ * T.I.M. Bay workspace styles.
+ *
+ * Every rule is scoped to .bay-workspace (or a .bay-* class), so this file
+ * never changes another workspace. Colours are declared here instead of
+ * relying on globals: slate for normal, amber for attention, red for a
+ * verified fault, and a high-contrast ink for outdoor reading.
+ */
+
+.bay-workspace {
+  --bay-bg: #0d1116;
+  --bay-panel: #151b22;
+  --bay-panel-2: #1b232c;
+  --bay-line: #2b343f;
+  --bay-ink: #f2eee6;
+  --bay-muted: #9aa6b3;
+  --bay-ok: #8bc34a;
+  --bay-amber: #ffb300;
+  --bay-red: #e53935;
+  --bay-info: #4fc3f7;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--bay-ink);
+}
+
+.bay-workspace .bay-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bay-workspace .bay-btn {
+  min-height: 48px;
+  min-width: 48px;
+  padding: 8px 14px;
+  background: var(--bay-panel-2);
+  color: var(--bay-ink);
+  border: 1px solid var(--bay-line);
+  border-radius: 10px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bay-workspace .bay-btn:focus-visible,
+.bay-workspace .bay-card:focus-visible,
+.bay-workspace .bay-slot:focus-visible,
+.bay-workspace .bay-search:focus-visible {
+  outline: 3px solid var(--bay-info);
+  outline-offset: 2px;
+}
+
+.bay-workspace .bay-btn[aria-pressed="true"],
+.bay-workspace .bay-btn.is-on {
+  border-color: var(--bay-amber);
+  color: var(--bay-amber);
+  box-shadow: inset 0 0 0 1px var(--bay-amber);
+}
+
+.bay-workspace .bay-toolbar-note {
+  color: var(--bay-muted);
+  font-size: 0.9rem;
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------- cards ---- */
+
+.bay-workspace .bay-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.bay-workspace .bay-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  background: var(--bay-panel);
+  border: 1px solid var(--bay-line);
+  border-radius: 14px;
+  cursor: pointer;
+  min-height: 190px;
+}
+
+.bay-workspace .bay-card.is-paused {
+  border-color: var(--bay-amber);
+}
+
+.bay-workspace .bay-card.is-dragging {
+  opacity: 0.55;
+}
+
+.bay-workspace .bay-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.bay-workspace .bay-card-title {
+  font-size: 0.95rem;
+  color: var(--bay-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.bay-workspace .bay-card-valuerow {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.bay-workspace .bay-card-value {
+  font-size: clamp(28px, 6vw, 44px);
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.bay-workspace .bay-card-unit {
+  font-size: 1rem;
+  color: var(--bay-muted);
+}
+
+.bay-workspace .bay-spark {
+  display: block;
+  width: 100%;
+  height: 56px;
+  background: #0b1015;
+  border: 1px solid var(--bay-line);
+  border-radius: 8px;
+}
+
+.bay-workspace .bay-card-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+}
+
+.bay-workspace .bay-card-stats dt {
+  color: var(--bay-muted);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.bay-workspace .bay-card-stats dd {
+  margin: 0;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bay-workspace .bay-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.bay-workspace .bay-card-age {
+  color: var(--bay-muted);
+  font-size: 0.85rem;
+}
+
+.bay-workspace .bay-card-actions .bay-btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+
+/* ------------------------------------------------------------ badges ---- */
+
+.bay-workspace .bay-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--bay-line);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+
+.bay-workspace .bay-tone-ok {
+  color: var(--bay-ok);
+  border-color: var(--bay-ok);
+  background: rgba(139, 195, 74, 0.12);
+}
+
+.bay-workspace .bay-tone-warn {
+  color: var(--bay-amber);
+  border-color: var(--bay-amber);
+  background: rgba(255, 179, 0, 0.12);
+}
+
+.bay-workspace .bay-tone-fault {
+  color: var(--bay-red);
+  border-color: var(--bay-red);
+  background: rgba(229, 57, 53, 0.14);
+}
+
+.bay-workspace .bay-tone-info {
+  color: var(--bay-info);
+  border-color: var(--bay-info);
+  background: rgba(79, 195, 247, 0.12);
+}
+
+.bay-workspace .bay-tone-muted {
+  color: var(--bay-muted);
+  background: rgba(154, 166, 179, 0.08);
+}
+
+.bay-workspace .bay-empty {
+  color: var(--bay-muted);
+  margin: 0;
+}
+
+/* ------------------------------------------------------------ picker ---- */
+
+.bay-workspace .bay-picker {
+  background: var(--bay-panel);
+  border: 1px solid var(--bay-line);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bay-workspace .bay-picker[hidden] {
+  display: none;
+}
+
+.bay-workspace .bay-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.bay-workspace .bay-search {
+  flex: 1 1 220px;
+  min-height: 48px;
+  padding: 10px 12px;
+  background: #0b1015;
+  color: var(--bay-ink);
+  border: 1px solid var(--bay-line);
+  border-radius: 10px;
+  font-size: 1rem;
+}
+
+.bay-workspace .bay-picker-list {
+  max-height: 46vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bay-workspace .bay-picker-group {
+  margin: 10px 0 2px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--bay-muted);
+}
+
+.bay-workspace .bay-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 4px;
+  border-bottom: 1px solid rgba(43, 52, 63, 0.6);
+}
+
+.bay-workspace .bay-picker-row.is-unsupported {
+  opacity: 0.55;
+}
+
+.bay-workspace .bay-picker-name {
+  flex: 1 1 180px;
+  font-size: 0.95rem;
+}
+
+.bay-workspace .bay-picker-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bay-workspace .bay-picker-actions .bay-btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+
+/* ------------------------------------------------------------ graphs ---- */
+
+.bay-workspace .bay-graphs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.bay-workspace .bay-graphs.is-isolated {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.bay-workspace .bay-graphs.is-isolated .bay-slot:not(.is-isolated) {
+  display: none;
+}
+
+.bay-workspace .bay-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 220px;
+  padding: 10px;
+  background: var(--bay-panel);
+  border: 1px solid var(--bay-line);
+  border-radius: 14px;
+}
+
+.bay-workspace .bay-slot.is-empty {
+  border-style: dashed;
+}
+
+.bay-workspace .bay-slot.is-target {
+  border-color: var(--bay-ok);
+  box-shadow: inset 0 0 0 2px var(--bay-ok);
+}
+
+.bay-workspace .bay-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bay-workspace .bay-slot-title {
+  margin-right: auto;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.bay-workspace .bay-slot-head .bay-btn {
+  min-height: 44px;
+  padding: 4px 10px;
+  font-size: 0.8rem;
+}
+
+.bay-workspace .bay-slot-canvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+  background: #0b1015;
+  border: 1px solid var(--bay-line);
+  border-radius: 8px;
+}
+
+.bay-workspace .bay-slot-hint {
+  margin: 0;
+  color: var(--bay-muted);
+  font-size: 0.85rem;
+}
+
+.bay-workspace .bay-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bay-workspace .bay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: var(--bay-panel-2);
+  border: 1px solid var(--bay-line);
+  border-radius: 999px;
+  font-size: 0.8rem;
+}
+
+.bay-workspace .bay-chip strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.bay-workspace .bay-chip-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+/* ------------------------------------------------------------- phone ---- */
+
+@media (max-width: 900px) {
+  .bay-workspace .bay-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bay-workspace .bay-graphs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bay-workspace .bay-card {
+    min-height: 170px;
+  }
+  .bay-workspace .bay-slot {
+    min-height: 200px;
+  }
+  .bay-workspace .bay-card-value {
+    font-size: clamp(34px, 11vw, 44px);
+  }
+}
+
+@media (max-width: 430px) {
+  .bay-workspace .bay-toolbar-note {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  .bay-workspace .bay-picker-actions {
+    flex-basis: 100%;
+  }
+}

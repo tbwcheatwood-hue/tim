@@ -36,6 +36,7 @@ HIL_SCENARIOS = {
     "coolant_overheat",
     "random_misfire",
     "adapter_drop",
+    "low_battery",
 }
 
 

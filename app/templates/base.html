@@ -9,6 +9,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icons/icon-192.png">
   <link rel="stylesheet" href="/static/css/style.css">
+  {% block head_extra %}{% endblock %}
 </head>
 <body {% block body_attrs %}{% endblock %}>
   <header class="topbar">

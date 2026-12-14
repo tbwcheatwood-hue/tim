@@ -43,6 +43,7 @@ SCENARIOS: dict[str, str] = {
     "coolant_overheat": "Coolant ramps to 115 C under load, P0217.",
     "random_misfire": "RPM jitter with a rising misfire count, P0300.",
     "adapter_drop": "The serial adapter drops out and auto-reconnects, as a real ELM327 does.",
+    "low_battery": "Parked with the engine off: the adapter reads 11.7 V, so parked polling pauses on low voltage.",
 }
 
 # Scenarios that simulate the link itself, not the engine.
@@ -151,6 +152,19 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
     elif scenario == "adapter_drop":
         # Engine data stays nominal; the session layer drops the link itself.
         pass
+    elif scenario == "low_battery":
+        # Parked, ignition on, engine off: a resting battery at the socket.
+        rpm = 0.0
+        load = 0.0
+        coolant = 28.0
+        intake = 24.0
+        battery = 11.7
+        timing = 0.0
+        throttle = 0.0
+        stft = 0.0
+        ltft = 0.0
+        o2 = 0.45
+        o2_down = 0.45
     elif scenario not in {"normal", "healthy_idle"}:
         # healthy_idle and normal use the baseline curve computed above.
         raise ValueError(f"Unhandled scenario: {scenario}")
@@ -180,6 +194,226 @@ def sample_scenario(scenario: str, t: float, load: float | None = None) -> dict:
     if missing:
         raise RuntimeError(f"Simulator omitted PIDs: {missing}")
     return {"pids": pids, "dtcs": dtcs, "pending_dtcs": []}
+
+
+# ------------------------------------------------------- capabilities ----
+#
+# A real ECU answers a capability question before it answers a value question.
+# These fixtures let the whole app be exercised with no car, and they are the
+# only place the simulator states what it claims to support.
+
+_SUPPORTED = list(PID_KEYS)
+_MONITOR_NAMES = (
+    "misfire",
+    "fuel_system",
+    "components",
+    "catalyst",
+    "evap",
+    "o2_sensor",
+    "o2_heater",
+    "egr",
+)
+
+VOLTAGE_BY_SCENARIO: dict[str, float] = {
+    "healthy_idle": 13.9,
+    "vacuum_leak_p0171": 13.8,
+    "misfire_cyl3_p0303": 13.6,
+    "overheating_thermostat_p0128": 13.4,
+    "lazy_o2_sensor_p0133": 13.9,
+    "normal": 13.9,
+    "vacuum_leak": 13.8,
+    "o2_sensor_dead": 13.9,
+    "coolant_overheat": 12.6,
+    "random_misfire": 13.5,
+    "adapter_drop": 13.9,
+    "low_battery": 11.7,
+}
+
+_ADAPTER = {
+    "name": "ELM327 v1.5 (simulated)",
+    "protocol": "ISO 15765-4 CAN (11 bit, 500 kbit/s)",
+    "simulated": True,
+}
+
+
+def _monitors(**incomplete: bool) -> dict:
+    """Readiness flags, all supported and complete unless named otherwise."""
+    monitors = {}
+    for name in _MONITOR_NAMES:
+        monitors[name] = {"supported": True, "complete": not incomplete.get(name, False)}
+    return monitors
+
+
+_MODE06_BASE: list[dict] = [
+    {
+        "obdmid": "01",
+        "tid": "01",
+        "name": "O2 B1S1 period",
+        "unit": "ms",
+        "scale_id": "0x10",
+        "value": 12.4,
+        "min_limit": 0.0,
+        "max_limit": 40.0,
+    },
+    {
+        "obdmid": "21",
+        "tid": "86",
+        "name": "Catalyst switch time, bank 1",
+        "unit": "ms",
+        "scale_id": "0x10",
+        "value": 210.0,
+        "min_limit": 60.0,
+        "max_limit": 400.0,
+    },
+    {
+        # Signed scale id: reading it as unsigned flips a small negative to a
+        # huge number, which is why the decoder must honour the sign flag.
+        "obdmid": "01",
+        "tid": "02",
+        "name": "O2 B1S1 trim",
+        "unit": "V",
+        "scale_id": "0x8B",
+        "value": -0.0125,
+        "min_limit": -0.05,
+        "max_limit": 0.05,
+    },
+    {
+        # 0xFF is reserved: the app must show this row as untrusted, not as a
+        # pass or a fail.
+        "obdmid": "21",
+        "tid": "0B",
+        "name": "Manufacturer-defined test",
+        "unit": "unknown",
+        "scale_id": "0xFF",
+        "value": 1.0,
+        "min_limit": 0.0,
+        "max_limit": 0.0,
+    },
+]
+
+
+def capabilities_for(scenario: str) -> dict:
+    """What this simulated car claims to support, and what it has stored."""
+    if scenario not in SCENARIOS:
+        raise ValueError(f"Unknown scenario: {scenario}")
+
+    supported = list(_SUPPORTED)
+    unsupported: list[str] = []
+    mil = False
+    confirmed = 0
+    codes = {"stored": [], "pending": [], "permanent": []}
+    freeze = None
+    monitors = _monitors()
+    mode06 = [dict(row) for row in _MODE06_BASE]
+
+    if scenario in {"vacuum_leak_p0171", "vacuum_leak"}:
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0171"]
+        monitors = _monitors(catalyst=True, evap=True)
+        freeze = {
+            "code": "P0171",
+            "captured_at_offset_s": -3600.0,
+            "pids": {
+                "rpm": 780.0,
+                "coolant_temp_c": 92.0,
+                "stft_b1": 18.0,
+                "ltft_b1": 14.0,
+                "vehicle_speed_kph": 0.0,
+                "load_pct": 8.0,
+                "battery_v": 13.8,
+            },
+        }
+    elif scenario == "misfire_cyl3_p0303":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0303"]
+        codes["pending"] = ["P0303"]
+        monitors = _monitors(misfire=True, catalyst=True)
+        freeze = {
+            "code": "P0303",
+            "captured_at_offset_s": -900.0,
+            "pids": {
+                "rpm": 820.0,
+                "coolant_temp_c": 94.0,
+                "stft_b1": 5.0,
+                "load_pct": 12.0,
+                "vehicle_speed_kph": 0.0,
+            },
+        }
+    elif scenario == "random_misfire":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0300"]
+        codes["pending"] = ["P0303"]
+        monitors = _monitors(misfire=True)
+    elif scenario == "overheating_thermostat_p0128":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0128"]
+        monitors = _monitors(catalyst=True, evap=True)
+    elif scenario == "lazy_o2_sensor_p0133":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0133"]
+        monitors = _monitors(catalyst=True)
+    elif scenario == "o2_sensor_dead":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0134"]
+        monitors = _monitors(catalyst=True)
+        unsupported = ["misfire_count"]
+    elif scenario == "coolant_overheat":
+        mil = True
+        confirmed = 1
+        codes["stored"] = ["P0217"]
+        # A permanent code survives a scan-tool clear; nothing here clears it.
+        codes["permanent"] = ["P0217"]
+        monitors = _monitors(catalyst=True, evap=True)
+    elif scenario == "low_battery":
+        # Parked with the key on: the MAF PID is not implemented on this ECU.
+        unsupported = ["maf_gs"]
+        monitors = _monitors(evap=True)
+
+    if unsupported:
+        supported = [key for key in supported if key not in unsupported]
+
+    if scenario == "o2_sensor_dead":
+        mode06.append(
+            {
+                "obdmid": "01",
+                "tid": "0A",
+                "name": "O2 B1S1 rich-to-lean response",
+                "unit": "ms",
+                "scale_id": "0x10",
+                # Just inside the maximum limit: a near-limit row that the
+                # decoder is allowed to compare because units and limits are
+                # both known.
+                "value": 39.2,
+                "min_limit": 0.0,
+                "max_limit": 40.0,
+            }
+        )
+
+    return {
+        "scenario": scenario,
+        "adapter": dict(_ADAPTER),
+        "voltage": VOLTAGE_BY_SCENARIO.get(scenario, 13.9),
+        "supported_pids": supported,
+        "unsupported_pids": unsupported,
+        "mil": mil,
+        "confirmed_count": confirmed,
+        "codes": {
+            "stored": list(codes["stored"]),
+            "pending": list(codes["pending"]),
+            "permanent": list(codes["permanent"]),
+        },
+        "freeze_frame": freeze,
+        "readiness": {"ignition": "spark", "monitors": monitors},
+        "mode06": mode06,
+        "captured_at_offset_s": 0.0,
+        "source": "simulator",
+    }
 
 
 class DrivewaySimulator:

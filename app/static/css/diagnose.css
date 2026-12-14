@@ -1,0 +1,503 @@
+/*
+ * Telemetry and Interface Module (T.I.M.) — Diagnose workspace styles.
+ * Every rule is scoped under .diagnose-workspace so the rest of the page is
+ * untouched. Colours: slate = normal, amber = needs attention, red = verified
+ * active fault, grey = not supported / not verified.
+ */
+
+.diagnose-workspace {
+  --diag-bg: #0d1116;
+  --diag-panel: #121820;
+  --diag-line: #263140;
+  --diag-text: #e8eef5;
+  --diag-muted: #9aa8b6;
+  --diag-slate: #8fa3b8;
+  --diag-amber: #f0a63c;
+  --diag-red: #ef5350;
+  --diag-green: #6fbf73;
+  --diag-info: #6aa8e8;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  background: var(--diag-bg);
+  color: var(--diag-text);
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+
+.diagnose-workspace * {
+  box-sizing: border-box;
+}
+
+/* ------------------------------------------------------------- toolbar ---- */
+
+.diagnose-workspace .diag-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  background: var(--diag-panel);
+  border: 1px solid var(--diag-line);
+  border-radius: 12px;
+}
+
+.diagnose-workspace .diag-summary {
+  margin: 0;
+  min-width: 240px;
+  flex: 1 1 320px;
+  color: var(--diag-text);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.92rem;
+}
+
+.diagnose-workspace .diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diagnose-workspace .diag-action {
+  min-height: 48px;
+  min-width: 160px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--diag-amber);
+  background: #241a0d;
+  color: var(--diag-amber);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagnose-workspace .diag-action-secondary {
+  border-color: var(--diag-info);
+  background: #0f1a26;
+  color: var(--diag-info);
+}
+
+.diagnose-workspace .diag-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.diagnose-workspace .diag-action:focus-visible,
+.diagnose-workspace .diag-chip-link:focus-visible,
+.diagnose-workspace .diag-code-main:focus-visible {
+  outline: 3px solid var(--diag-info);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------- chips ---- */
+
+.diagnose-workspace .diag-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.diagnose-workspace .diag-chip-link {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--diag-line);
+  background: #10161d;
+  color: var(--diag-muted);
+  font-size: 0.88rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.diagnose-workspace .diag-chip-link[aria-current="true"] {
+  border-color: var(--diag-amber);
+  color: var(--diag-amber);
+}
+
+/* ------------------------------------------------------------ sections ---- */
+
+.diagnose-workspace .diag-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.diagnose-workspace .diag-section {
+  background: var(--diag-panel);
+  border: 1px solid var(--diag-line);
+  border-radius: 12px;
+  padding: 12px;
+  scroll-margin-top: 12px;
+}
+
+.diagnose-workspace .diag-heading {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--diag-muted);
+}
+
+.diagnose-workspace .diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.diagnose-workspace .diag-group {
+  border-top: 1px solid var(--diag-line);
+  padding-top: 10px;
+}
+
+.diagnose-workspace .diag-group:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.diagnose-workspace .diag-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.diagnose-workspace .diag-group-title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.diagnose-workspace .diag-count {
+  min-width: 28px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1b232d;
+  color: var(--diag-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.diagnose-workspace .diag-note {
+  margin: 4px 0 0;
+  color: var(--diag-muted);
+  font-size: 0.85rem;
+}
+
+.diagnose-workspace .diag-disclaimer {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--diag-amber);
+  background: #1a1408;
+  color: #f2d9a8;
+  font-size: 0.85rem;
+}
+
+.diagnose-workspace .diag-empty {
+  margin: 8px 0 0;
+  color: var(--diag-muted);
+  font-style: italic;
+}
+
+/* --------------------------------------------------------------- codes ---- */
+
+.diagnose-workspace .diag-code-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diagnose-workspace .diag-code-main {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) 1fr auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--diag-line);
+  background: #0f151c;
+  color: var(--diag-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.diagnose-workspace .diag-code-main[aria-pressed="true"] {
+  border-color: var(--diag-amber);
+  box-shadow: inset 0 0 0 1px var(--diag-amber);
+}
+
+.diagnose-workspace .diag-code-id {
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.diagnose-workspace .diag-code-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.diagnose-workspace .diag-code-title {
+  font-size: 0.98rem;
+}
+
+.diagnose-workspace .diag-code-summary {
+  color: var(--diag-muted);
+  font-size: 0.85rem;
+}
+
+/* --------------------------------------------------------------- chips ---- */
+
+.diagnose-workspace .diag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.diagnose-workspace .diag-tone-ok { color: var(--diag-green); }
+.diagnose-workspace .diag-tone-warn { color: var(--diag-amber); }
+.diagnose-workspace .diag-tone-fault { color: var(--diag-red); }
+.diagnose-workspace .diag-tone-info { color: var(--diag-info); }
+.diagnose-workspace .diag-tone-muted { color: var(--diag-slate); }
+
+/* -------------------------------------------------------- freeze frame ---- */
+
+.diagnose-workspace .diag-frame {
+  border: 1px solid var(--diag-line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #0f151c;
+}
+
+.diagnose-workspace .diag-frame-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.diagnose-workspace .diag-frame-code {
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.diagnose-workspace .diag-frame-when {
+  color: var(--diag-muted);
+  font-size: 0.85rem;
+}
+
+.diagnose-workspace .diag-frame-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 14px;
+  margin: 10px 0 0;
+}
+
+.diagnose-workspace .diag-frame-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-top: 1px solid var(--diag-line);
+  padding-top: 6px;
+}
+
+.diagnose-workspace .diag-frame-label {
+  color: var(--diag-muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.diagnose-workspace .diag-frame-value {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.diagnose-workspace .diag-frame-number {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.diagnose-workspace .diag-frame-unit {
+  color: var(--diag-muted);
+  font-size: 0.85rem;
+}
+
+/* ----------------------------------------------------------- readiness ---- */
+
+.diagnose-workspace .diag-monitors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.diagnose-workspace .diag-monitor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--diag-line);
+  background: #0f151c;
+}
+
+.diagnose-workspace .diag-monitor-label {
+  font-size: 0.92rem;
+}
+
+/* ------------------------------------------------------------- mode 06 ---- */
+
+.diagnose-workspace .diag-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--diag-line);
+  border-radius: 10px;
+}
+
+.diagnose-workspace .diag-table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.diagnose-workspace .diag-table th,
+.diagnose-workspace .diag-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--diag-line);
+  vertical-align: top;
+}
+
+.diagnose-workspace .diag-table th {
+  color: var(--diag-muted);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: #10161d;
+}
+
+.diagnose-workspace .diag-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.diagnose-workspace .diag-row-untrusted {
+  background: #14181d;
+}
+
+.diagnose-workspace .diag-cell-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diagnose-workspace .diag-cell-title {
+  font-weight: 600;
+}
+
+.diagnose-workspace .diag-cell-sub {
+  color: var(--diag-muted);
+  font-size: 0.78rem;
+}
+
+.diagnose-workspace .diag-cell-warn {
+  color: var(--diag-amber);
+  font-size: 0.78rem;
+}
+
+.diagnose-workspace .diag-cell-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.diagnose-workspace .diag-cell-number {
+  font-variant-numeric: tabular-nums;
+  font-size: 1rem;
+}
+
+.diagnose-workspace .diag-cell-unit {
+  color: var(--diag-muted);
+  font-size: 0.8rem;
+}
+
+.diagnose-workspace .diag-cell-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diagnose-workspace .diag-scroll-hint {
+  margin: 6px 0 0;
+  color: var(--diag-muted);
+  font-size: 0.78rem;
+}
+
+/* ------------------------------------------------------------ limits ---- */
+
+.diagnose-workspace .diag-limits {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--diag-line);
+  border-radius: 10px;
+  color: var(--diag-muted);
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ------------------------------------------------------------- phone ---- */
+
+@media (max-width: 640px) {
+  .diagnose-workspace {
+    padding: 10px;
+    gap: 10px;
+  }
+
+  .diagnose-workspace .diag-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .diagnose-workspace .diag-actions {
+    flex-direction: column;
+  }
+
+  .diagnose-workspace .diag-action {
+    width: 100%;
+  }
+
+  .diagnose-workspace .diag-code-main {
+    grid-template-columns: minmax(72px, auto) 1fr;
+    grid-template-areas:
+      "id text"
+      "chip chip";
+    row-gap: 8px;
+  }
+
+  .diagnose-workspace .diag-code-id { grid-area: id; }
+  .diagnose-workspace .diag-code-text { grid-area: text; }
+  .diagnose-workspace .diag-code-main .diag-chip { grid-area: chip; justify-self: start; }
+
+  .diagnose-workspace .diag-monitors {
+    grid-template-columns: 1fr;
+  }
+}

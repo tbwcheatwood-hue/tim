@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+import httpx
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
@@ -25,6 +28,7 @@ from app.services.diagnostic_service import (
     start_tree,
     stop_tree,
 )
+from app.services.diagnose_service import diagnostics_payload
 from app.services.dtc_dictionary import get_dtc, list_dtcs
 from app.services.extensions.obd import (
     manager,
@@ -46,6 +50,7 @@ from app.services.extensions.voice import (
 from app.services.features import probe
 from app.services.garage_bus import bus
 from app.services.manual_service import ingest_pdf, manual_path, reindex_device, reindex_manual
+from app.services.obd_catalog import catalog_payload
 from app.services.orchestrator import answer_with_tools, take_snapshot
 from app.services.query_service import (
     list_pins,
@@ -1259,6 +1264,233 @@ async def ws_garage(websocket: WebSocket, device_id: int):
         except Exception:  # noqa: BLE001 -- the pump is cancelled at this point
             pass
         bus.unregister(device_id, slot)
+
+
+# ------------------------------------------------- garage workspaces ----
+
+
+class PidToggleIn(BaseModel):
+    pinned: bool | None = None
+    paused: bool | None = None
+    graph_slot: int | None = None
+
+
+class ConsoleIn(BaseModel):
+    request: str = Field(min_length=1, max_length=24)
+
+
+class VinIn(BaseModel):
+    vin: str = Field(min_length=11, max_length=17)
+
+
+# Read-only diagnostic requests only. No clear, no actuator test, no coding.
+CONSOLE_ALLOWLIST = {
+    "0100", "0101", "0104", "0105", "010C", "010D", "010E", "010F",
+    "0110", "0111", "0114", "0115", "0142", "0200", "0202", "03",
+    "07", "0A", "0600", "0620", "0902",
+}
+
+
+def _bay_payload(device_id: int) -> dict:
+    """One payload for the Bay workspace: catalogue, live values, states."""
+    session = manager.get(device_id)
+    state = session.state() if session else {}
+    meta = state.get("pids_meta") or {}
+    adapter = state.get("adapter") or {
+        "name": "No adapter",
+        "state": "disconnected",
+        "protocol": None,
+        "voltage": None,
+        "voltage_note": "No adapter session is running.",
+        "voltage_unavailable": True,
+    }
+    power = state.get("power") or {"parked": False, "paused_by_voltage": False, "reason": None}
+    graph = ((state.get("scheduler") or {}).get("graph")) or {}
+    graphs: list[list[str]] = [[], [], [], []]
+    for key, slot in graph.items():
+        try:
+            index = int(slot)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= index < 4 and key not in graphs[index]:
+            graphs[index].append(key)
+    # The ECU's own support list wins: a PID the vehicle does not answer must
+    # never look like a live zero.
+    supported_keys: set[str] = set()
+    if session is not None:
+        try:
+            supported_keys = set(session.diagnostics_source().get("supported_pids") or [])
+        except Exception:  # noqa: BLE001 -- a source without capabilities is fine
+            supported_keys = set()
+    rows: list[dict] = []
+    for entry in catalog_payload():
+        row = dict(entry)
+        item = meta.get(entry["key"]) or {}
+        supported = entry["key"] in supported_keys if supported_keys else bool(item.get("supported"))
+        row.update(
+            {
+                "supported": supported,
+                "pinned": bool(item.get("pinned")),
+                "paused": bool(item.get("paused")),
+                "graph_slot": item.get("graph_slot"),
+                "state": (item.get("state") if supported else "unsupported") or ("live" if supported else "unsupported"),
+                "value": item.get("latest") if supported else None,
+                "min": item.get("min"),
+                "max": item.get("max"),
+                "last_ts": item.get("last_ts"),
+            }
+        )
+        rows.append(row)
+    if session is None:
+        source = "none"
+    elif session.mode == "simulator":
+        source = "demo"
+    elif replay_status(device_id).get("active"):
+        source = "replay"
+    else:
+        source = "live"
+    return {
+        "device_id": int(device_id),
+        "source": source,
+        "updated_at": db.now(),
+        "adapter": adapter,
+        "power": power,
+        "pids": rows,
+        "graphs": graphs,
+    }
+
+
+@app.get("/api/devices/{device_id}/bay")
+def api_bay(device_id: int):
+    _device_or_404(device_id)
+    return _bay_payload(device_id)
+
+
+@app.post("/api/devices/{device_id}/pids/{key}")
+def api_pid_toggle(device_id: int, key: str, body: PidToggleIn):
+    _device_or_404(device_id)
+    session = manager.get(device_id)
+    if session is None:
+        raise HTTPException(status_code=409, detail="Start a telemetry session first")
+    try:
+        if body.pinned is not None:
+            session.set_pin(key, body.pinned)
+        if body.paused is not None:
+            session.set_paused(key, body.paused)
+        if "graph_slot" in body.model_fields_set:
+            session.set_graph(key, body.graph_slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _bay_payload(device_id)
+
+
+@app.get("/api/devices/{device_id}/diagnostics")
+def api_diagnostics(device_id: int):
+    _device_or_404(device_id)
+    return diagnostics_payload(device_id)
+
+
+def _simulated_reply(session, request: str) -> str | None:
+    """Encodes a Mode 01 reply from the simulator's latest values."""
+    pids = (session.latest or {}).get("pids") or {}
+    if request == "010C" and pids.get("rpm") is not None:
+        raw = int(round(float(pids["rpm"]) * 4)) & 0xFFFF
+        return f"41 0C {raw >> 8:02X} {raw & 0xFF:02X}"
+    if request == "0105" and pids.get("coolant_temp_c") is not None:
+        return f"41 05 {int(round(float(pids['coolant_temp_c']) + 40)) & 0xFF:02X}"
+    if request == "010D" and pids.get("vehicle_speed_kph") is not None:
+        return f"41 0D {int(round(float(pids['vehicle_speed_kph']))) & 0xFF:02X}"
+    if request == "0104" and pids.get("load_pct") is not None:
+        return f"41 04 {int(round(float(pids['load_pct']) * 255 / 100)) & 0xFF:02X}"
+    if request == "0111" and pids.get("throttle_pct") is not None:
+        return f"41 11 {int(round(float(pids['throttle_pct']) * 255 / 100)) & 0xFF:02X}"
+    if request == "0142" and pids.get("battery_v") is not None:
+        raw = int(round(float(pids["battery_v"]) * 1000)) & 0xFFFF
+        return f"41 42 {raw >> 8:02X} {raw & 0xFF:02X}"
+    return None
+
+
+@app.post("/api/devices/{device_id}/console")
+def api_console(device_id: int, body: ConsoleIn):
+    """Read-only raw request console with an explicit allowlist."""
+    _device_or_404(device_id)
+    request = "".join(body.request.split()).upper()
+    if request not in CONSOLE_ALLOWLIST:
+        raise HTTPException(
+            status_code=400,
+            detail="Only reviewed read-only requests are allowed (Mode 01/02/03/06/07/09/0A).",
+        )
+    session = manager.get(device_id)
+    if session is None:
+        raise HTTPException(status_code=409, detail="Start a telemetry session first")
+    if session.mode == "simulator":
+        raw = _simulated_reply(session, request)
+        if raw is None:
+            return {
+                "ok": False,
+                "source": "simulator",
+                "request": request,
+                "raw": None,
+                "note": "The simulator does not model that request.",
+            }
+        return {
+            "ok": True,
+            "source": "simulator",
+            "request": request,
+            "raw": raw,
+            "note": "Simulator reply built from the demo values, not a real ECU.",
+        }
+    reader = getattr(session.adapter, "raw_request", None)
+    if reader is None:
+        return {
+            "ok": False,
+            "source": "live",
+            "request": request,
+            "raw": None,
+            "note": "This adapter session cannot send raw requests. Use the live cards instead.",
+        }
+    try:
+        raw = reader(request)
+    except Exception as exc:  # noqa: BLE001 -- the adapter is external hardware
+        return {"ok": False, "source": "live", "request": request, "raw": None, "note": str(exc)}
+    return {"ok": True, "source": "live", "request": request, "raw": raw, "note": "Raw adapter reply."}
+
+
+@app.post("/api/vin/decode")
+async def api_vin_decode(body: VinIn):
+    """Explicit NHTSA vPIC lookup. Never treated as proof of PID support."""
+    vin = body.vin.strip().upper()
+    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{11,17}", vin):
+        raise HTTPException(status_code=400, detail="That is not a valid VIN character set")
+    note = (
+        "A VIN decode does not prove that an OEM PID, trim-specific part or "
+        "procedure is supported. Confirm the vehicle by hand."
+    )
+    url = f"https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/{vin}?format=json"
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            response = await client.get(url)
+        response.raise_for_status()
+        results = (response.json().get("Results") or [{}])[0]
+    except Exception:  # noqa: BLE001 -- offline is a normal state here
+        return {
+            "ok": False,
+            "vin": vin,
+            "decoded": None,
+            "source": "none",
+            "note": "NHTSA vPIC did not answer. Enter the vehicle details by hand.",
+        }
+    decoded = {
+        "year": results.get("ModelYear") or None,
+        "make": results.get("Make") or None,
+        "model": results.get("Model") or None,
+        "trim": results.get("Trim") or None,
+        "engine": results.get("DisplacementL") and f"{results.get('DisplacementL')} L" or None,
+        "body_class": results.get("BodyClass") or None,
+        "plant": results.get("PlantCity") or None,
+        "note": note,
+    }
+    return {"ok": True, "vin": vin, "decoded": decoded, "source": "nhtsa-vpic", "note": note}
 
 
 @app.get("/sw.js")

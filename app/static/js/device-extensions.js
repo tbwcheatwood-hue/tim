@@ -2062,6 +2062,24 @@ document.addEventListener("visibilitychange", () => {
 
 // -------------------------------------------------------------------- boot ----
 
+// The garage shell asks for a guided tree or a question through events, so the
+// two modules stay independent.
+document.addEventListener("tim-start-tree", async (event) => {
+  const code = event.detail && event.detail.code;
+  if (!code || !deviceId) return;
+  const { ok, data } = await postJson(`/api/devices/${deviceId}/diagnostic/tree`, { code });
+  if (!ok || !data) {
+    note(`No guided tree is stored for ${code}.`);
+    return;
+  }
+  refreshTree();
+});
+
+document.addEventListener("tim-ask", (event) => {
+  const question = event.detail && event.detail.question;
+  if (question) sendCommand(question);
+});
+
 function boot() {
   const assembly = byId("assembly");
   buildScopeLegend();

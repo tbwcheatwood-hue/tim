@@ -1,0 +1,300 @@
+/*
+ * Telemetry and Interface Module (T.I.M.) — Vehicle & Logs workspace.
+ *
+ * Every rule is scoped under `.vehicle-workspace` so the module can be dropped
+ * into any page without touching global styles. Colours are defined here, not
+ * inherited, so the workspace stays readable even if the host theme changes.
+ */
+
+.vehicle-workspace {
+  --veh-bg: #0f1318;
+  --veh-panel: #161b21;
+  --veh-panel-2: #1d242c;
+  --veh-ink: #e9e4da;
+  --veh-muted: #9aa6b2;
+  --veh-line: #2c343d;
+  --veh-accent: #d97742;
+  --veh-ok: #8bc34a;
+  --veh-warn: #ffb300;
+  --veh-fault: #e53935;
+  --veh-info: #6ea8ff;
+
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--veh-ink);
+  background: var(--veh-bg);
+  padding: 12px;
+  border-radius: 12px;
+}
+
+.vehicle-workspace * {
+  box-sizing: border-box;
+}
+
+.vehicle-workspace .veh-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+}
+
+.vehicle-workspace .veh-title {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.vehicle-workspace .veh-message {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: 0.9rem;
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-message[data-tone="ok"] { color: var(--veh-ok); }
+.vehicle-workspace .veh-message[data-tone="warn"] { color: var(--veh-warn); }
+.vehicle-workspace .veh-message[data-tone="fault"] { color: var(--veh-fault); }
+.vehicle-workspace .veh-message[data-tone="info"] { color: var(--veh-info); }
+
+.vehicle-workspace .veh-card {
+  background: var(--veh-panel);
+  border: 1px solid var(--veh-line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vehicle-workspace .veh-card-title {
+  margin: 0;
+  font-size: 0.82rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-hint,
+.vehicle-workspace .veh-note {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-note {
+  border-left: 3px solid var(--veh-accent);
+  padding-left: 8px;
+}
+
+.vehicle-workspace .veh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.vehicle-workspace .veh-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.vehicle-workspace .veh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.vehicle-workspace .veh-field-label {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-field input,
+.vehicle-workspace .veh-field select {
+  min-height: 48px;
+  padding: 8px 10px;
+  font-size: 1rem;
+  color: var(--veh-ink);
+  background: var(--veh-panel-2);
+  border: 1px solid var(--veh-line);
+  border-radius: 10px;
+  width: 100%;
+}
+
+.vehicle-workspace .veh-field input:read-only {
+  color: var(--veh-muted);
+  letter-spacing: 0.08em;
+}
+
+.vehicle-workspace .veh-field input:focus-visible,
+.vehicle-workspace .veh-field select:focus-visible,
+.vehicle-workspace .veh-button:focus-visible {
+  outline: 3px solid var(--veh-info);
+  outline-offset: 2px;
+}
+
+.vehicle-workspace .veh-vin-field {
+  flex: 2 1 260px;
+}
+
+.vehicle-workspace .veh-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vehicle-workspace .veh-button {
+  min-height: 48px;
+  padding: 10px 16px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--veh-ink);
+  background: var(--veh-panel-2);
+  border: 1px solid var(--veh-line);
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.vehicle-workspace .veh-button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.vehicle-workspace .veh-primary {
+  background: var(--veh-accent);
+  border-color: var(--veh-accent);
+  color: #14100c;
+}
+
+.vehicle-workspace .veh-secondary {
+  border-color: var(--veh-info);
+  color: var(--veh-info);
+}
+
+.vehicle-workspace .veh-danger {
+  border-color: var(--veh-fault);
+  color: var(--veh-fault);
+}
+
+.vehicle-workspace .veh-suggestion {
+  border: 1px dashed var(--veh-info);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vehicle-workspace .veh-suggestion-title {
+  margin: 0;
+  font-size: 0.8rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--veh-info);
+}
+
+.vehicle-workspace .veh-suggestion-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 0.92rem;
+}
+
+.vehicle-workspace .veh-suggestion-list dt {
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-suggestion-list dd {
+  margin: 0;
+}
+
+.vehicle-workspace .veh-badge {
+  margin: 0;
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  border: 1px solid var(--veh-line);
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-badge[data-active="true"] {
+  border-color: var(--veh-info);
+  color: var(--veh-info);
+}
+
+.vehicle-workspace .veh-recordings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vehicle-workspace .veh-recording {
+  background: var(--veh-panel-2);
+  border: 1px solid var(--veh-line);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vehicle-workspace .veh-recording-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+
+.vehicle-workspace .veh-recording-meta {
+  font-size: 0.85rem;
+  color: var(--veh-muted);
+}
+
+.vehicle-workspace .veh-recording-notes {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.vehicle-workspace .veh-empty {
+  margin: 0;
+  color: var(--veh-muted);
+  font-size: 0.9rem;
+}
+
+.vehicle-workspace .veh-replay-controls {
+  padding: 8px;
+  border: 1px solid var(--veh-info);
+  border-radius: 10px;
+}
+
+@media (max-width: 480px) {
+  .vehicle-workspace {
+    padding: 8px;
+  }
+
+  .vehicle-workspace .veh-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .vehicle-workspace .veh-row,
+  .vehicle-workspace .veh-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vehicle-workspace .veh-button {
+    width: 100%;
+  }
+}

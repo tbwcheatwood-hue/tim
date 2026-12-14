@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import socket
+import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -12,8 +13,15 @@ from datetime import datetime, timezone
 from app.config import settings
 from app.services import runtime
 from app.services.diagnostic_service import scene_for_dtcs
-from app.services.extensions.obd_simulator import PID_KEYS, SCENARIOS, DrivewaySimulator
+from app.services.extensions.obd_simulator import (
+    PID_KEYS,
+    SCENARIOS,
+    DrivewaySimulator,
+    capabilities_for,
+)
 from app.services.garage_bus import bus
+from app.services.obd_catalog import REQUEST_ORDER, DEFAULT_PINS, catalog_entry, request_pid
+from app.services.obd_power import UNKNOWN_REASON, PowerGate
 
 _HEX = re.compile(r"[0-9A-Fa-f]{2}")
 PID_ORDER = ("0C", "05", "0F", "06", "07", "14", "15", "10", "0E", "11", "04", "42", "0D")
@@ -191,6 +199,34 @@ class ELM327Client:
         self._write("03")
         self.dtcs = parse_dtcs(self._read_until_prompt())
 
+    def read_key(self, key: str) -> float | None:
+        """Reads one generic Mode 01 PID. None means the ECU said nothing."""
+        obd_pid = request_pid(key)
+        if not obd_pid:
+            return None
+        self._write("01" + obd_pid)
+        parsed = parse_mode01(self._read_until_prompt())
+        if not parsed:
+            return None
+        parsed_key, value = parsed
+        if parsed_key != key:
+            # Never attribute another PID's answer to the one we asked for.
+            return None
+        self.cache[key] = value
+        return value
+
+    def read_voltage(self) -> float | None:
+        """AT RV: the adapter's own supply reading, not a battery-health test."""
+        self._write("ATRV")
+        raw = self._read_until_prompt()
+        match = re.search(r"(\d+(?:\.\d+)?)\s*V", raw, re.IGNORECASE)
+        if not match:
+            return None
+        try:
+            return round(float(match.group(1)), 2)
+        except (TypeError, ValueError):
+            return None
+
     def read_next(self, cursor: int) -> dict:
         pid = PID_ORDER[cursor % len(PID_ORDER)]
         self.read_pid(pid)
@@ -246,6 +282,23 @@ class PythonOBDAdapter:
         if isinstance(value, (int, float)):
             return float(value)
         return None
+
+    def read_key(self, key: str) -> float | None:
+        import obd
+
+        lookup = {key_name: name for name, key_name in self.COMMANDS}
+        name = lookup.get(key)
+        command = getattr(obd.commands, name, None) if name else None
+        if command is None or self.conn is None:
+            return None
+        response = self.conn.query(command)
+        if response.is_null():
+            return None
+        number = self._magnitude(response.value)
+        if number is None:
+            return None
+        self.cache[key] = round(number, 3)
+        return self.cache[key]
 
     def read_next(self, cursor: int) -> dict:
         import obd
@@ -318,6 +371,222 @@ class OBDSession:
         self._retries = 0
         self._ticks = 0
 
+        # --- capability and scheduler state -----------------------------
+        # Which signals the driver asked for, which were paused by a tap, and
+        # which four are in the graph grid. Only supported keys are polled.
+        self.pins: set[str] = {key for key in DEFAULT_PINS if key in PID_KEYS}
+        self.paused_pids: set[str] = set()
+        self.graph_slots: dict[str, int] = {}
+        self.supported: set[str] = set(PID_KEYS)
+        self.meta: dict[str, dict] = {
+            key: {"last_ts": None, "min": None, "max": None, "latest": None, "failures": 0}
+            for key in PID_KEYS
+        }
+        self.power = PowerGate()
+        self.power_result: dict = {
+            "paused": False,
+            "state": "unknown",
+            "reason": UNKNOWN_REASON,
+            "parked": False,
+        }
+        self.backoff_s = 0.0
+        self.dropped = 0
+        self.reads = 0
+        self.retry_limit = 5
+        self._fail: dict[str, int] = {}
+        self._attempted: set[str] = set()
+        self._gap_open = False
+        self._gap_started: str | None = None
+        self._post_retry = False
+        self.latest_pids: dict = empty_pids()
+        self.voltage: float | None = None
+        # Routes read the scheduler sets from the threadpool while the poll
+        # loop writes them: every access goes through this lock.
+        self._sched_lock = threading.Lock()
+
+    # ------------------------------------------------- capability state ----
+
+    def poll_keys(self) -> list[str]:
+        """One ordered work list for this tick.
+
+        Priority: pinned cards, then graph slots, then a running recording,
+        then the rest of the supported set. A paused part is only polled when
+        something else still needs it.
+        """
+        with self._sched_lock:
+            pins = set(self.pins)
+            paused = set(self.paused_pids)
+            graphs = dict(self.graph_slots)
+            supported = set(self.supported)
+        needed = pins | set(graphs)
+        recording = bool(recorder.active and recorder.device_id == self.device_id)
+        if recording:
+            needed |= set(REQUEST_ORDER)
+        order: list[str] = []
+
+        def add(keys) -> None:
+            for key in keys:
+                if key in supported and key in PID_KEYS and key not in order:
+                    order.append(key)
+
+        add(key for key in REQUEST_ORDER if key in pins)
+        add(key for key in REQUEST_ORDER if key in graphs)
+        if recording:
+            add(REQUEST_ORDER)
+        add(key for key in REQUEST_ORDER if key in paused and key in needed)
+        add(key for key in REQUEST_ORDER if key not in paused)
+        # The voltage gate always needs the supply reading to recover itself.
+        if "battery_v" not in paused:
+            add(["battery_v"])
+        return order
+
+    def set_pin(self, key: str, on: bool = True) -> dict:
+        key = str(key or "")
+        if catalog_entry(key) is None:
+            raise ValueError(f"Unknown PID: {key or 'blank'}")
+        with self._sched_lock:
+            if on:
+                self.pins.add(key)
+            else:
+                self.pins.discard(key)
+        return self.state()
+
+    def set_paused(self, key: str, on: bool = True) -> dict:
+        key = str(key or "")
+        if catalog_entry(key) is None:
+            raise ValueError(f"Unknown PID: {key or 'blank'}")
+        with self._sched_lock:
+            if on:
+                self.paused_pids.add(key)
+            else:
+                self.paused_pids.discard(key)
+        return self.state()
+
+    def set_graph(self, key: str, slot: int | None) -> dict:
+        key = str(key or "")
+        if catalog_entry(key) is None:
+            raise ValueError(f"Unknown PID: {key or 'blank'}")
+        if slot is None:
+            with self._sched_lock:
+                self.graph_slots.pop(key, None)
+            return self.state()
+        try:
+            index = int(slot)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("slot must be 0, 1, 2, or 3") from exc
+        if index not in (0, 1, 2, 3):
+            raise ValueError("slot must be 0, 1, 2, or 3")
+        with self._sched_lock:
+            # One PID per slot: a new assignment replaces whatever held it.
+            for other, held in list(self.graph_slots.items()):
+                if held == index and other != key:
+                    self.graph_slots.pop(other, None)
+            self.graph_slots[key] = index
+        return self.state()
+
+    def pin_defaults(self) -> dict:
+        with self._sched_lock:
+            self.pins = {key for key in DEFAULT_PINS if key in PID_KEYS}
+        return self.state()
+
+    def adapter_state(self) -> str:
+        """Demo, live, connecting, reconnecting or disconnected."""
+        if self.mode == "simulator":
+            return "demo"
+        if self.connected:
+            return "live"
+        if self._retries and self._retries < self.retry_limit:
+            return "reconnecting"
+        if not self.running and self._retries >= self.retry_limit:
+            return "disconnected"
+        return "connecting" if not self._ticks else "reconnecting"
+
+    def _pid_state(self, key: str) -> str:
+        with self._sched_lock:
+            paused = key in self.paused_pids
+            supported = key in self.supported
+        if paused:
+            return "paused"
+        if not supported:
+            return "unsupported"
+        if self.mode == "simulator":
+            return "demo"
+        meta = self.meta.get(key) or {}
+        last = meta.get("last_ts")
+        if not last:
+            return "unsupported"
+        try:
+            age = time.time() - datetime.fromisoformat(last).timestamp()
+        except (TypeError, ValueError):
+            age = 0.0
+        window = max(3.0, self.interval * max(3, len(self.poll_keys())))
+        return "stale" if age > window else "live"
+
+    def pids_meta(self) -> dict:
+        payload: dict[str, dict] = {}
+        for key in PID_KEYS:
+            meta = self.meta.get(key) or {}
+            entry = catalog_entry(key) or {}
+            payload[key] = {
+                "supported": key in self.supported,
+                "pinned": key in self.pins,
+                "paused": key in self.paused_pids,
+                "graph_slot": self.graph_slots.get(key),
+                "state": self._pid_state(key),
+                "last_ts": meta.get("last_ts"),
+                "min": meta.get("min"),
+                "max": meta.get("max"),
+                "latest": meta.get("latest"),
+                "label": entry.get("label") or key,
+                "unit": entry.get("unit") or "",
+            }
+        return payload
+
+    def diagnostics_source(self) -> dict:
+        """What the ECU claims, in one shape for both sources.
+
+        The simulator has a full capability fixture. A live adapter only gives
+        what T.I.M. actually read: stored codes come from Mode 03, and pending,
+        permanent, readiness, Mode 06 and the freeze frame stay empty until a
+        reader is added. Nothing is invented to fill the gap.
+        """
+        if self.mode == "simulator":
+            payload = capabilities_for(self.sim.scenario)
+            payload["connected"] = self.connected
+            payload["source_mode"] = self.mode
+            return payload
+        supported = [key for key in PID_KEYS if key in self.supported]
+        return {
+            "scenario": None,
+            "adapter": {
+                "name": self.adapter_kind or "ELM327",
+                "protocol": None,
+                "simulated": False,
+            },
+            "voltage": (self.latest.get("pids") or {}).get("battery_v"),
+            "supported_pids": supported,
+            "unsupported_pids": [key for key in PID_KEYS if key not in self.supported],
+            "mil": None,
+            "confirmed_count": None,
+            "codes": {
+                "stored": list(self.latest.get("dtcs") or []),
+                "pending": list(self.latest.get("pending_dtcs") or []),
+                "permanent": [],
+            },
+            "freeze_frame": None,
+            "readiness": {"ignition": None, "monitors": {}},
+            "mode06": [],
+            "supported_read": ["mode03"],
+            "source": "live",
+            "connected": self.connected,
+            "source_mode": self.mode,
+            "limitations": [
+                "This adapter session reads stored codes and generic live PIDs only.",
+                "Pending, permanent, readiness and Mode 06 need a read of those "
+                "modes, which this build does not request yet.",
+            ],
+        }
+
     async def open_adapter(self) -> None:
         if self.mode == "simulator":
             self.connected = True
@@ -362,21 +631,96 @@ class OBDSession:
     async def read_sample(self) -> dict:
         if self.mode == "simulator":
             self.connected = True
+            self.reads += 1
+            self._attempted = set(PID_KEYS)
             return self.sim.tick()
         if self.adapter is None:
             raise ConnectionError(self.last_error or "OBD adapter is not connected")
-        cursor = self._cursor
+        keys = self.poll_keys()
+        if not keys:
+            self._attempted = set()
+            return {
+                "pids": {},
+                "dtcs": list(getattr(self.adapter, "dtcs", []) or []),
+                "pending_dtcs": [],
+            }
+        key = keys[self._cursor % len(keys)]
         self._cursor += 1
-        sample = await asyncio.to_thread(self.adapter.read_next, cursor)
+        self._attempted = {key}
+        value = await asyncio.to_thread(self._read_key, key)
+        pids = {key: value} if value is not None else {}
+        if self._cursor % max(8, len(keys) * 4) == 0:
+            await asyncio.to_thread(self._read_dtcs)
         self.connected = True
         self.last_error = None
         self._retries = 0
-        return sample
+        self.backoff_s = 0.0
+        self.reads += 1
+        return {
+            "pids": pids,
+            "dtcs": list(getattr(self.adapter, "dtcs", []) or []),
+            "pending_dtcs": [],
+        }
+
+    def _read_key(self, key: str) -> float | None:
+        reader = getattr(self.adapter, "read_key", None)
+        if reader is None:
+            return None
+        return reader(key)
+
+    def _read_dtcs(self) -> None:
+        reader = getattr(self.adapter, "read_dtcs", None)
+        if reader is not None:
+            reader()
+
+    def _update_meta(self, merged: dict, raw: dict, captured_at: str) -> None:
+        """Per-PID freshness, min/max and the three-strike unsupported rule."""
+        read = set((raw.get("pids") or {}).keys())
+        for key in PID_KEYS:
+            meta = self.meta.setdefault(
+                key, {"last_ts": None, "min": None, "max": None, "latest": None, "failures": 0}
+            )
+            value = merged.get(key)
+            meta["latest"] = value
+            if key in read and value is not None:
+                meta["last_ts"] = captured_at
+                meta["min"] = value if meta["min"] is None else min(meta["min"], value)
+                meta["max"] = value if meta["max"] is None else max(meta["max"], value)
+                meta["failures"] = 0
+                self._fail[key] = 0
+            elif key in self._attempted and self.mode != "simulator":
+                fails = self._fail.get(key, 0) + 1
+                self._fail[key] = fails
+                meta["failures"] = fails
+                if fails >= 3:
+                    # Three silent answers in a row: stop asking, say so.
+                    with self._sched_lock:
+                        self.supported.discard(key)
+
+    def _start_gap(self) -> None:
+        if self._gap_open:
+            return
+        self._gap_open = True
+        self._gap_started = _now()
+        try:
+            recorder.mark_gap(self.device_id, self._gap_started)
+        except Exception as exc:  # noqa: BLE001 -- a recorder fault must not stop polling
+            self.last_error = f"recorder: {exc}"
+
+    def _end_gap(self) -> None:
+        if not self._gap_open:
+            return
+        self._gap_open = False
+        try:
+            recorder.close_gap(self.device_id, _now())
+        except Exception:  # noqa: BLE001 -- closing a gap is best effort
+            pass
 
     async def reconnect(self) -> None:
         self.connected = False
         self._retries += 1
         delay = min(10.0, float(2 ** min(self._retries, 3)))
+        self.backoff_s = delay
         await asyncio.sleep(delay)
         if self.adapter is not None:
             await asyncio.to_thread(self.adapter.close)
@@ -393,34 +737,48 @@ class OBDSession:
         except Exception as exc:
             self.connected = False
             self.last_error = str(exc)
+            self.dropped += 1
+            self.backoff_s = min(10.0, max(0.5, (self.backoff_s or 0.5) * 2))
+            self._start_gap()
             payload = {
                 "type": "telemetry_tick",
                 "device_id": self.device_id,
                 "session_id": self.session_id,
                 "captured_at": _now(),
-                "pids": self.latest["pids"],
-                "dtcs": [],
+                "pids": dict(self.latest.get("pids") or {}),
+                "dtcs": list(self.latest.get("dtcs") or []),
                 "pending_dtcs": [],
                 "scenario": None,
                 "source_mode": self.mode,
                 "connected": False,
+                "gap": True,
                 "error": self.last_error,
             }
             self.latest = payload
             await bus.publish(self.device_id, payload)
             return False
+
+        # Keep the last good value of every PID: a tick that only read one PID
+        # must not blank the rest of the cards.
+        merged = dict(self.latest_pids)
+        merged.update({key: value for key, value in (raw.get("pids") or {}).items()})
+        self.latest_pids = merged
+        self.voltage = merged.get("battery_v")
+        self.power_result = self.power.observe(self.voltage, merged.get("rpm"))
         sample = {
             "captured_at": _now(),
-            "pids": raw["pids"],
+            "pids": merged,
             "dtcs": list(raw.get("dtcs") or []),
             "pending_dtcs": list(raw.get("pending_dtcs") or []),
             "scenario": self.sim.scenario if self.mode == "simulator" else None,
             "source_mode": self.mode,
             "connected": True,
         }
+        self._update_meta(merged, raw, sample["captured_at"])
         if self._link_dropped():
             self._link_ticks += 1
             return await self._publish_link_drop(sample["captured_at"])
+        self._end_gap()
         self.connected = True
         self.last_error = None
         self.latest = sample
@@ -483,6 +841,8 @@ class OBDSession:
         but an honest disconnected tick: no new data, no ring entry, no DTC churn."""
         self.connected = False
         self.last_error = "ELM327 link dropped"
+        self.dropped += 1
+        self._start_gap()
         payload = {
             "type": "telemetry_tick",
             "device_id": self.device_id,
@@ -494,15 +854,49 @@ class OBDSession:
             "scenario": "adapter_drop",
             "source_mode": self.mode,
             "connected": False,
+            "gap": True,
             "error": self.last_error,
         }
         self.latest = payload
         await bus.publish(self.device_id, payload)
         return False
 
+    async def _publish_paused_tick(self) -> None:
+        """Parked and low: keep the screen honest, stop the polling."""
+        if self.adapter is not None:
+            reader = getattr(self.adapter, "read_voltage", None)
+            if reader is not None:
+                try:
+                    volts = await asyncio.to_thread(reader)
+                except Exception:  # noqa: BLE001 -- a failed probe keeps the pause
+                    volts = None
+                if volts is not None:
+                    self.voltage = volts
+                    self.power_result = self.power.observe(volts, self.latest_pids.get("rpm"))
+        payload = {
+            "type": "telemetry_tick",
+            "device_id": self.device_id,
+            "session_id": self.session_id,
+            "captured_at": _now(),
+            "pids": dict(self.latest.get("pids") or {}),
+            "dtcs": list(self.latest.get("dtcs") or []),
+            "pending_dtcs": [],
+            "scenario": None,
+            "source_mode": self.mode,
+            "connected": self.connected,
+            "paused_by_voltage": True,
+            "power": dict(self.power_result),
+        }
+        self.latest = payload
+        await bus.publish(self.device_id, payload)
+
     async def loop(self) -> None:
         while self.running:
             started = time.perf_counter()
+            if self.power_result.get("paused") and self.mode != "simulator":
+                await self._publish_paused_tick()
+                await asyncio.sleep(max(1.0, min(5.0, self.interval * 5)))
+                continue
             try:
                 ok = await self.push_sample()
             except asyncio.CancelledError:
@@ -511,6 +905,22 @@ class OBDSession:
                 self.last_error = str(exc)
                 ok = False
             if not ok and self.mode != "simulator":
+                if self._retries >= self.retry_limit:
+                    # Capped retries: stop trying, keep the last values marked
+                    # stale, and say the link is gone.
+                    self.running = False
+                    self.connected = False
+                    self._start_gap()
+                    await bus.publish(
+                        self.device_id,
+                        {
+                            "type": "link_state",
+                            "device_id": self.device_id,
+                            "state": "disconnected",
+                            "error": self.last_error,
+                        },
+                    )
+                    return
                 await self.reconnect()
                 continue
             elapsed = time.perf_counter() - started
@@ -557,10 +967,15 @@ class OBDSession:
                     "scenario": self.sim.scenario if self.mode == "simulator" else None,
                     "last_dtcs": list(self.latest.get("dtcs") or []),
                     "error": self.last_error,
+                    "gaps": recorder.gaps_for(self.device_id),
                 },
             )
 
     def state(self) -> dict:
+        link = self.adapter_state()
+        voltage = self.voltage
+        if voltage is None:
+            voltage = (self.latest.get("pids") or {}).get("battery_v")
         return {
             "running": self.running,
             "connected": self.connected,
@@ -568,10 +983,36 @@ class OBDSession:
             "scenario": self.sim.scenario if self.mode == "simulator" else None,
             "source_mode": self.mode,
             "session_id": self.session_id,
-            "adapter": self.adapter_kind,
+            "adapter": {
+                "name": "ELM327" if self.mode != "simulator" else "ELM327 (simulated)",
+                "kind": self.adapter_kind,
+                "state": link,
+                "protocol": None,
+                "voltage": voltage,
+                "voltage_note": (
+                    "Adapter supply reading at the diagnostic socket. About 2 % "
+                    "accuracy, 0.1 V resolution. Not a battery health test."
+                ),
+                "voltage_unavailable": voltage is None,
+            },
+            "adapter_kind": self.adapter_kind,
             "error": self.last_error,
             "ring_samples": len(self.ring),
             "latest": self.latest,
+            "pids_meta": self.pids_meta(),
+            "power": self.power.snapshot(),
+            "scheduler": {
+                "hz": self.hz,
+                "backoff_s": round(self.backoff_s, 2),
+                "dropped": self.dropped,
+                "reads": self.reads,
+                "retries": self._retries,
+                "retry_limit": self.retry_limit,
+                "polled": self.poll_keys(),
+                "paused": sorted(self.paused_pids),
+                "pins": sorted(self.pins),
+                "graph": dict(self.graph_slots),
+            },
             "recording": recording_status(self.device_id),
             "replay": replay_status(self.device_id),
             "scenarios": SCENARIOS,
@@ -626,6 +1067,11 @@ class TelemetryRecorder:
         self._buffer: list[tuple[float, str, float | None]] = []
         self._last_dtcs: set[str] = set()
         self._last_flush = 0.0
+        # Disconnect gaps: kept in the session summary and marked in the sample
+        # stream with a `__gap__` row, so a replay shows the hole instead of
+        # drawing a straight line through it.
+        self.gaps: list[dict] = []
+        self._gap_open: dict | None = None
 
     # -- lifecycle -------------------------------------------------------
 
@@ -652,6 +1098,8 @@ class TelemetryRecorder:
         self._buffer = []
         self._last_dtcs = set()
         self._last_flush = self.started_at
+        self.gaps = []
+        self._gap_open = None
         self._publish(recording=True)
         return self.status()
 
@@ -665,6 +1113,7 @@ class TelemetryRecorder:
             "session_id": self.session_id,
             "samples": self.samples_written,
             "notes": self.notes,
+            "gaps": [dict(gap) for gap in self.gaps],
             "source": "recording",
         }
         if device_id is not None:
@@ -676,6 +1125,7 @@ class TelemetryRecorder:
         self._owns_session = False
         self._buffer = []
         self._last_dtcs = set()
+        self._gap_open = None
         return payload
 
     def status(self, device_id: int | None = None) -> dict:
@@ -702,8 +1152,39 @@ class TelemetryRecorder:
                 if self.started_at is not None
                 else None
             ),
+            "gaps": len(self.gaps),
             "source": "recording",
         }
+
+    # -- gaps ------------------------------------------------------------
+
+    def mark_gap(self, device_id: int, at_iso: str | None = None) -> None:
+        """Records the start of a disconnect gap in the sample stream."""
+        if not self.active or self.device_id is None or int(device_id) != self.device_id:
+            return
+        if self._gap_open is not None:
+            return
+        ts = time.time()
+        self._gap_open = {"from_ts": ts, "from": at_iso or _now()}
+        self._buffer.append((ts, "__gap__", None))
+        self.flush()
+
+    def close_gap(self, device_id: int, at_iso: str | None = None) -> None:
+        if self._gap_open is None:
+            return
+        if self.device_id is not None and int(device_id) != self.device_id:
+            return
+        gap = self._gap_open
+        self._gap_open = None
+        gap["to_ts"] = time.time()
+        gap["to"] = at_iso or _now()
+        gap["seconds"] = round(max(0.0, gap["to_ts"] - gap["from_ts"]), 2)
+        self.gaps.append(gap)
+
+    def gaps_for(self, device_id: int | None = None) -> list[dict]:
+        if device_id is not None and self.device_id is not None and int(device_id) != self.device_id:
+            return []
+        return [dict(gap) for gap in self.gaps]
 
     # -- sampling --------------------------------------------------------
 
