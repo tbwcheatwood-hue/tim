@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -93,15 +94,28 @@ def render(size: int) -> Image.Image:
     return image
 
 
-def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Draw the T.I.M. check-engine lamp icon.")
+    parser.add_argument(
+        "--ico",
+        type=Path,
+        help="Write only the shortcut icon to this path. The page icons are left alone.",
+    )
+    args = parser.parse_args(argv)
+
     master = render(1024)
-    for name, size in (("icon-512.png", 512), ("icon-192.png", 192)):
-        master.resize((size, size), Image.Resampling.LANCZOS).save(OUT / name)
-        print(OUT / name)
+    if args.ico is None:
+        OUT.mkdir(parents=True, exist_ok=True)
+        for name, size in (("icon-512.png", 512), ("icon-192.png", 192)):
+            master.resize((size, size), Image.Resampling.LANCZOS).save(OUT / name)
+            print(OUT / name)
+        ico = OUT / "tim.ico"
+    else:
+        ico = args.ico
+    ico.parent.mkdir(parents=True, exist_ok=True)
     icon = master.resize((256, 256), Image.Resampling.LANCZOS)
-    icon.save(OUT / "tim.ico", sizes=[(256, 256), (64, 64), (48, 48), (32, 32), (16, 16)])
-    print(OUT / "tim.ico")
+    icon.save(ico, sizes=[(256, 256), (64, 64), (48, 48), (32, 32), (16, 16)])
+    print(ico)
 
 
 if __name__ == "__main__":

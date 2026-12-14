@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from app import version
 from app.config import settings
 
 PREFERRED_PORT = 8844
@@ -31,6 +32,16 @@ if (navigator.serviceWorker) {
   };
 }
 """
+
+
+def update_text(result: dict, current: str | None = None) -> str:
+    """Plain text for the update dialog. Kept free of Qt so it is easy to test."""
+    current = current or version.version_string()
+    message = result.get("message") or "GitHub gave no answer."
+    lines = [f"T.I.M. {current}", "", message]
+    if result.get("ok") and not result.get("behind"):
+        lines.append("This window is already the newest version.")
+    return "\n".join(lines)
 
 
 def is_app_url(url: str, port: int) -> bool:
@@ -347,6 +358,37 @@ def run_qt(origin: str, bridge: InstanceBridge, screenshot: Path | None) -> int:
     for action in (back, reload_action, zoom_in, zoom_out, zoom_reset):
         view_menu.addAction(action)
 
+    def show_update_result(result: dict) -> None:
+        updates.setEnabled(True)
+        window.statusBar().clearMessage()
+        text = update_text(result)
+        if result.get("ok"):
+            QMessageBox.information(window, APP_SHORT, text)
+        else:
+            QMessageBox.warning(window, APP_SHORT, text)
+
+    def show_about() -> None:
+        QMessageBox.information(window, APP_SHORT, f"T.I.M. {version.version_string()}")
+
+    def check_updates() -> None:
+        updates.setEnabled(False)
+        window.statusBar().showMessage("Checking GitHub...")
+
+        def work() -> None:
+            result = version.check_for_updates()
+            QTimer.singleShot(0, window, lambda: show_update_result(result))
+
+        threading.Thread(target=work, name="tim-update-check", daemon=True).start()
+
+    help_menu = window.menuBar().addMenu("Help")
+    about_action = QAction("About T.I.M.", window)
+    about_action.triggered.connect(show_about)
+    updates = QAction("Check for updates", window)
+    updates.setShortcut(QKeySequence("Ctrl+U"))
+    updates.triggered.connect(check_updates)
+    help_menu.addAction(about_action)
+    help_menu.addAction(updates)
+
     def on_download(item) -> None:
         suggested = item.suggestedFileName() or "download"
         path, _selected = QFileDialog.getSaveFileName(window, "Save", suggested)
@@ -509,6 +551,42 @@ def run_gtk(origin: str, bridge: InstanceBridge, screenshot: Path | None) -> int
     view_menu.append(action("Zoom in", lambda: set_zoom(0.1), Gdk.KEY_plus))
     view_menu.append(action("Zoom out", lambda: set_zoom(-0.1), Gdk.KEY_minus))
     view_menu.append(action("Actual size", lambda: set_zoom(None), Gdk.KEY_0))
+    def show_update_result(result: dict) -> bool:
+        dialog = Gtk.MessageDialog(
+            transient_for=win,
+            modal=True,
+            message_type=Gtk.MessageType.INFO if result.get("ok") else Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK,
+            text=update_text(result),
+        )
+        dialog.run()
+        dialog.destroy()
+        return False
+
+    def check_updates(*_args) -> None:
+        def work() -> None:
+            result = version.check_for_updates()
+            GLib.idle_add(show_update_result, result)
+
+        threading.Thread(target=work, name="tim-update-check", daemon=True).start()
+
+    def show_about(*_args) -> None:
+        dialog = Gtk.MessageDialog(
+            transient_for=win,
+            modal=True,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK,
+            text=f"T.I.M. {version.version_string()}",
+        )
+        dialog.run()
+        dialog.destroy()
+
+    help_menu = Gtk.Menu()
+    help_root = Gtk.MenuItem.new_with_label("Help")
+    help_root.set_submenu(help_menu)
+    help_menu.append(action("About T.I.M.", show_about))
+    help_menu.append(action("Check for updates", check_updates, Gdk.KEY_u))
+    bar.append(help_root)
     bar.append(file_root)
     bar.append(view_root)
     bar.show_all()
@@ -563,6 +641,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Telemetry and Interface Module (T.I.M.)")
     parser.add_argument("--screenshot", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    copied = settings.migrate_checkout_data()
+    if copied is not None:
+        print(f"Copied the old checkout data folder to {copied}. The old folder was left as it was.", file=sys.stderr)
 
     bridge = InstanceBridge(settings.data_dir)
     if not bridge.claim():

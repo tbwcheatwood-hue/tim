@@ -1,0 +1,40 @@
+# Exact versions that the Windows install uses. Regenerate with:
+#   .venv\Scripts\python.exe -m pip freeze > requirements-lock.txt
+# A checkout without this file falls back to requirements.txt and requirements-desktop.txt.
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+PySide6==6.12.1
+PySide6_Addons==6.12.1
+PySide6_Essentials==6.12.1
+PySide6_Pdf==6.12.1.140
+PySide6_WebEngine==6.12.1.140
+Pygments==2.21.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+colorama==0.4.6
+fastapi==0.168.1
+fonttools==4.69.1
+fpdf2==2.9.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+iniconfig==2.3.1
+opentelemetry-api==1.46.1
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+pypdf==7.4.0
+pytest==9.2.0
+python-multipart==0.0.34
+shiboken6==6.12.1
+starlette==1.10.0
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.57.0
+websockets==17.4

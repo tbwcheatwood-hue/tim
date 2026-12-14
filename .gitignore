@@ -6,3 +6,8 @@ data/
 *.pyo
 .DS_Store
 *.log
+backups/
+build/
+dist/
+shot*.png
+shot-package.png

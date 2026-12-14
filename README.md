@@ -28,9 +28,15 @@ Install on Windows from the checkout:
 powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
 ```
 
-That creates **T.I.M.** on the Desktop and in the Start Menu. The icon is the check-engine lamp (`tim.ico`).
+That creates **T.I.M.** on the Desktop and in the Start Menu. The icon is the check-engine lamp. The install draws it into the data folder (`%LOCALAPPDATA%\TIM\data\tim.ico`), so the checkout stays clean, and it installs the exact package versions in `requirements-lock.txt`.
 
-To update later, run `powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1`. It closes T.I.M., pulls the latest GitHub changes, and reinstalls the app in one step. `-CheckOnly` shows the plan and changes nothing.
+T.I.M. keeps its database, manuals, uploads and log in `%LOCALAPPDATA%\TIM\data`. A moved or deleted checkout does not lose them. The first Windows install copies an older `data/` folder out of the checkout once.
+
+To update later, run `powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1`. It closes T.I.M., pulls the latest GitHub changes, and reinstalls the app in one step. `-CheckOnly` shows the plan and changes nothing. It copies the data folder to `%LOCALAPPDATA%\TIM\backups` first, writes `update.log`, closes T.I.M. with a window close, and starts T.I.M. again afterwards. If the install or the start check fails, it puts the old commit and the data copy back.
+
+A copy with Python inside, for a machine with no Python and no git, builds with `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1`. It writes `dist\TIM\T.I.M..exe` and a zip of the bundle. `packaging\TIM.iss` makes an Inno Setup installer when Inno Setup 6 is present.
+
+**Help > Check for updates** in the window shows the version, asks GitHub for new commits, and says how to install them.
 
 Reinstall the shortcut, menu entry, and icon after moving the checkout:
 
@@ -156,13 +162,17 @@ The suite covers the ring buffer and PID decode, all five driveway scenarios, th
 app/desktop.py       GTK window on Linux, Qt window on Windows
 app/services/        manuals, specs, diagnosis, OBD, voice, the garage bus
 app/static/icons/    check-engine lamp, including tim.ico
-packaging/           Linux desktop entry
+packaging/           Linux desktop entry, PyInstaller spec, Inno Setup script
 scripts/tim-launch   Linux shortcut target
 scripts/install_local.sh
 scripts/install_windows.ps1
+scripts/update_windows.ps1   pull, back up, reinstall, restart
+scripts/prepare_data.py     data folder and the one-time copy
 scripts/tim-launch.ps1
 scripts/run_tim.py   optional localhost server, no window
 scripts/make_icon.py
+requirements-lock.txt        exact package versions for the Windows install
+.github/workflows/windows.yml
 tests/
 ```
 

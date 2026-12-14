@@ -1,18 +1,29 @@
-# Update T.I.M. on Windows: close the open app, pull the latest GitHub changes,
-# then rerun the Windows install in the same step.
+# Update T.I.M. on Windows: back up the data, close the app, pull the latest
+# GitHub changes, rerun the Windows install, then start T.I.M. again.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -CheckOnly
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -DiscardLocalChanges
+#   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -Version v1.2.0
+#   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -NoRestart -NoBackup
 #
 # -CheckOnly shows what would happen and changes nothing.
 # -DiscardLocalChanges throws away edits to tracked files before the pull.
+# -Version <tag> installs a named tag instead of the tip of the branch.
+# -NoRestart leaves T.I.M. closed after the update.
+# -NoBackup skips the copy of the data folder.
 param(
     [switch]$CheckOnly,
-    [switch]$DiscardLocalChanges
+    [switch]$DiscardLocalChanges,
+    [switch]$NoRestart,
+    [switch]$NoBackup,
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+$HealthUrl = "http://127.0.0.1:8844/api/health"
+$DataItems = @("tim.db", "tim.db-wal", "tim.db-shm", "uploads", "audio", "models3d", "seed")
 
 function Stop-WithError([string]$Message) {
     [Console]::Error.WriteLine($Message)
@@ -36,19 +47,67 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     Stop-WithError "git was not found. Install Git for Windows, then run this script again."
 }
 
-$BeforeText = & git rev-parse --short HEAD
-if ($LASTEXITCODE -ne 0 -or -not $BeforeText) {
-    Stop-WithError "git could not read the current commit. The update did not start."
+function Get-DataDir {
+    # The venv may not exist yet on the first run, so fall back to the same rule as app\config.py.
+    $venvPython = Join-Path $Root ".venv\Scripts\python.exe"
+    $helper = Join-Path $PSScriptRoot "data_dir.py"
+    if ((Test-Path $venvPython) -and (Test-Path $helper)) {
+        $printed = & $venvPython $helper 2>$null
+        if ($LASTEXITCODE -eq 0 -and $printed) {
+            $line = @($printed)[-1]
+            if ($line) { return "$line".Trim() }
+        }
+    }
+    if ($env:TIM_DATA_DIR) { return $env:TIM_DATA_DIR }
+    $windowsData = Join-Path $env:LOCALAPPDATA "TIM\data"
+    if ($env:LOCALAPPDATA -and (Test-Path $windowsData)) { return $windowsData }
+    return (Join-Path $Root "data")
 }
-$Before = "$BeforeText".Trim()
-Write-Output "T.I.M. is at commit $Before."
-Write-Output "Checkout: $Root"
 
-$Dirty = @(& git status --porcelain)
-$Untracked = @($Dirty | Where-Object { $_ -match '^\?\?' })
-$Changed = @($Dirty | Where-Object { $_ -notmatch '^\?\?' })
-$IconChanges = @($Changed | Where-Object { $_ -match 'app/static/icons/' })
-$OtherChanges = @($Changed | Where-Object { $_ -notmatch 'app/static/icons/' })
+function Get-BackupRoot {
+    if ($env:LOCALAPPDATA) {
+        return (Join-Path $env:LOCALAPPDATA "TIM\backups")
+    }
+    return (Join-Path $Root "backups")
+}
+
+function Get-BackupPlan {
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    return (Join-Path (Get-BackupRoot) ("update-" + $stamp))
+}
+
+function Test-TimHealth {
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 $HealthUrl
+        return ($response.StatusCode -eq 200)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Wait-TimHealth([int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-TimHealth) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+
+function Test-PortListening([int]$Port) {
+    $pattern = "127\.0\.0\.1:$Port\s+0\.0\.0\.0:0\s+LISTENING"
+    return [bool](netstat -ano | Select-String $pattern)
+}
+
+function Wait-PortFree([int]$Port, [int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-PortListening $Port)) { return $true }
+        Start-Sleep -Milliseconds 300
+    }
+    return (-not (Test-PortListening $Port))
+}
 
 function Get-RunningTim {
     Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
@@ -59,15 +118,218 @@ function Get-RunningTim {
         }
 }
 
+function Close-TimWindows([object[]]$Processes) {
+    if (-not ("TimUpdate.Win" -as [type])) {
+        Add-Type -Namespace TimUpdate -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+'@
+    }
+    $forced = 0
+    foreach ($item in $Processes) {
+        $closed = $false
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline) {
+            $proc = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+            if (-not $proc) { $closed = $true; break }
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+                $null = [TimUpdate.Win]::PostMessage($proc.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $closed) {
+            $exitDeadline = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $exitDeadline) {
+                if (-not (Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue)) { $closed = $true; break }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        if (-not $closed) {
+            $forced = $forced + 1
+            Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return [pscustomobject]@{ Forced = $forced; Closed = $Processes.Count - $forced }
+}
+
+function New-DataBackup([string]$DataPath) {
+    if (-not (Test-Path $DataPath)) {
+        return [pscustomobject]@{
+            Path    = $null
+            Failed  = $false
+            Message = "There is no data folder yet, so there is nothing to back up."
+        }
+    }
+    $present = @($DataItems | Where-Object { Test-Path (Join-Path $DataPath $_) })
+    if ($present.Count -eq 0) {
+        return [pscustomobject]@{
+            Path    = $null
+            Failed  = $false
+            Message = "The data folder is empty, so there is nothing to back up."
+        }
+    }
+    $dest = Get-BackupPlan
+    try {
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        foreach ($name in $present) {
+            $source = Join-Path $DataPath $name
+            $target = Join-Path $dest $name
+            if (Test-Path $source -PathType Container) {
+                Copy-Item -Path $source -Destination $target -Recurse -Force
+            }
+            else {
+                Copy-Item -Path $source -Destination $target -Force
+            }
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            Path    = $null
+            Failed  = $true
+            Message = "The data backup failed: $($_.Exception.Message)"
+        }
+    }
+    return [pscustomobject]@{ Path = $dest; Failed = $false; Message = "Data backed up to $dest" }
+}
+
+function Restore-DataBackup([string]$BackupPath, [string]$DataPath) {
+    if (-not $BackupPath -or -not (Test-Path $BackupPath)) {
+        return [pscustomobject]@{ Ok = $false; Message = "There was no backup to put back." }
+    }
+    try {
+        if (-not (Test-Path $DataPath)) { New-Item -ItemType Directory -Path $DataPath -Force | Out-Null }
+        foreach ($item in Get-ChildItem -Path $BackupPath -Force) {
+            $target = Join-Path $DataPath $item.Name
+            if ($item.PSIsContainer) {
+                Copy-Item -Path $item.FullName -Destination $target -Recurse -Force
+            }
+            else {
+                Copy-Item -Path $item.FullName -Destination $target -Force
+            }
+        }
+        return [pscustomobject]@{ Ok = $true; Message = "Data restored from $BackupPath" }
+    }
+    catch {
+        return [pscustomobject]@{ Ok = $false; Message = "The data backup could not be put back: $($_.Exception.Message)" }
+    }
+}
+
+function Write-UpdateLog([string]$DataPath, [string]$ResultText, [string]$FromCommit, [string]$ToCommit, [string]$Extra) {
+    $logPath = Join-Path $DataPath "update.log"
+    try {
+        if (-not (Test-Path $DataPath)) { New-Item -ItemType Directory -Path $DataPath -Force | Out-Null }
+        $line = "{0} | result={1} | from={2} to={3} | {4}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $ResultText, $FromCommit, $ToCommit, $Extra
+        Add-Content -Path $logPath -Value $line -Encoding UTF8
+        Write-Output "Update log: $logPath"
+    }
+    catch {
+        Write-Output "The update log could not be written: $($_.Exception.Message)"
+    }
+}
+
+function Start-TimApp([string]$RootPath, [int]$Seconds) {
+    $message = ""
+    $launcher = Join-Path $PSScriptRoot "tim-launch.ps1"
+    if (Test-Path $launcher) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher
+        if ($LASTEXITCODE -ne 0) {
+            $message = "The launcher could not start T.I.M."
+        }
+    }
+    else {
+        $pythonw = Join-Path $RootPath ".venv\Scripts\pythonw.exe"
+        if (-not (Test-Path $pythonw)) {
+            return [pscustomobject]@{
+                Started = $false
+                Message = "No .venv\Scripts\pythonw.exe was found, so T.I.M. cannot start."
+            }
+        }
+        Start-Process -FilePath $pythonw -ArgumentList @("-m", "app.desktop") -WorkingDirectory $RootPath
+    }
+    $started = Wait-TimHealth $Seconds
+    return [pscustomobject]@{ Started = $started; Message = $message }
+}
+
+function Invoke-Rollback([string]$Result, [string]$Reason, [string]$BackupPath, [string]$OldCommit, [string]$RootPath, [string]$DataPath, [switch]$SkipRestart) {
+    Write-Output ""
+    Write-Output ("Update failed: {0}" -f $Reason)
+    Write-Output ("Putting the old version back (commit {0})..." -f $OldCommit)
+    & git reset --hard $OldCommit
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "git reset --hard $OldCommit failed. Fix the checkout by hand."
+    }
+    else {
+        Write-Output "The old commit is back in place."
+    }
+    $restored = Restore-DataBackup -BackupPath $BackupPath -DataPath $DataPath
+    Write-Output $restored.Message
+    Write-UpdateLog -DataPath $DataPath -ResultText ("{0}, rolled back" -f $Result) -FromCommit $OldCommit -ToCommit $OldCommit -Extra ("reason={0}; backup={1}" -f $Reason, $BackupPath)
+    if (-not $SkipRestart) {
+        Write-Output "Starting the old version again..."
+        $started = Start-TimApp -RootPath $RootPath -Seconds 45
+        if ($started.Message) { Write-Output $started.Message }
+        if ($started.Started) {
+            Write-Output "The old version is running again."
+        }
+        else {
+            Write-Output "T.I.M. did not start. Read the log in the data folder, then run scripts\install_windows.ps1 by hand."
+        }
+    }
+    exit 1
+}
+
+$BeforeText = & git rev-parse --short HEAD
+if ($LASTEXITCODE -ne 0 -or -not $BeforeText) {
+    Stop-WithError "git could not read the current commit. The update did not start."
+}
+$Before = "$BeforeText".Trim()
+$DataDir = Get-DataDir
+$Branch = & git symbolic-ref --quiet --short HEAD 2>$null
+$OnBranch = ($LASTEXITCODE -eq 0 -and $Branch)
+if (-not $OnBranch -and -not $Version) {
+    Stop-WithError "This copy is on a tag, not on a branch, so it cannot pull. Run: git checkout main    Then run this script again."
+}
+
+Write-Output "T.I.M. is at commit $Before."
+Write-Output "Checkout: $Root"
+Write-Output "Data folder: $DataDir"
+
+$Dirty = @(& git status --porcelain)
+$Untracked = @($Dirty | Where-Object { $_ -match '^\?\?' })
+$Changed = @($Dirty | Where-Object { $_ -notmatch '^\?\?' })
+$IconChanges = @($Changed | Where-Object { $_ -match 'app/static/icons/' })
+$OtherChanges = @($Changed | Where-Object { $_ -notmatch 'app/static/icons/' })
+
 $Running = @(Get-RunningTim)
 
 if ($CheckOnly) {
     Write-Output "Check only. Nothing will change."
-    if ($Running.Count -gt 0) {
-        Write-Output ("T.I.M. is open in {0} process(es). The update closes it first." -f $Running.Count)
+    if ($Version) {
+        Write-Output "Install tag: $Version (the copy will be on a tag, not on a branch)."
     }
     else {
-        Write-Output "T.I.M. is not running."
+        Write-Output "Update to: the latest commit on branch $Branch."
+    }
+    if ($NoBackup) {
+        Write-Output "Back up: skipped (-NoBackup)."
+    }
+    elseif (Test-Path $DataDir) {
+        Write-Output "Back up: copy the data folder to $(Get-BackupPlan)"
+    }
+    else {
+        Write-Output "Back up: no data folder yet, so there is nothing to copy."
+    }
+    if ($Running.Count -gt 0) {
+        Write-Output ("Close: {0} open T.I.M. process(es), with a window close message, then wait for port 8844 to be free." -f $Running.Count)
+    }
+    else {
+        Write-Output "Close: T.I.M. is not running."
+    }
+    if ($NoRestart) {
+        Write-Output "After the install: skipped (-NoRestart), T.I.M. stays closed."
+    }
+    else {
+        Write-Output "After the install: start T.I.M. again with scripts\tim-launch.ps1 and wait for /api/health."
     }
     if ($OtherChanges.Count -gt 0) {
         Write-Output ("{0} tracked file(s) differ from the last commit. The update stops unless you pass -DiscardLocalChanges:" -f $OtherChanges.Count)
@@ -83,7 +345,13 @@ if ($CheckOnly) {
         Write-Output ("{0} untracked file(s) stay as they are:" -f $Untracked.Count)
         $Untracked | ForEach-Object { Write-Output "  $_" }
     }
-    Write-Output "Then it runs: git pull --ff-only, then scripts\install_windows.ps1"
+    if ($Version) {
+        Write-Output "Then it runs: git fetch --tags, git checkout tags\$Version, then scripts\install_windows.ps1"
+    }
+    else {
+        Write-Output "Then it runs: git pull --ff-only, then scripts\install_windows.ps1"
+    }
+    Write-Output "Log: $(Join-Path $DataDir 'update.log')"
     exit 0
 }
 
@@ -114,25 +382,74 @@ if ($Untracked.Count -gt 0) {
 }
 
 if ($Running.Count -gt 0) {
-    foreach ($Item in $Running) {
-        Stop-Process -Id $Item.ProcessId -Force -ErrorAction SilentlyContinue
+    Write-Output ("Closing {0} open T.I.M. process(es) with a window close message..." -f $Running.Count)
+    $closed = Close-TimWindows -Processes $Running
+    if ($closed.Forced -gt 0) {
+        Write-Output ("{0} process(es) did not close on the window close message, so they were stopped." -f $closed.Forced)
     }
-    Start-Sleep -Milliseconds 1000
-    Write-Output ("Closed {0} running T.I.M. process(es) so the files are not locked." -f $Running.Count)
+    if (-not (Wait-PortFree 8844 20)) {
+        Stop-WithError "Port 8844 is still in use, so the update stopped before it changed any file. Close T.I.M. by hand, then run the script again."
+    }
+    Write-Output "Port 8844 is free."
 }
 
-Write-Output "Pulling the latest changes from GitHub..."
-$Pull = & git pull --ff-only 2>&1
-$PullExit = $LASTEXITCODE
-$Pull | ForEach-Object { Write-Output "$_" }
-if ($PullExit -ne 0) {
-    Stop-WithError "The update did not finish: git pull failed. Nothing was reinstalled. Fix the problem above and run the script again."
+$Backup = $null
+if ($NoBackup) {
+    Write-Output "Backup skipped (-NoBackup)."
+}
+else {
+    $backupResult = New-DataBackup -DataPath $DataDir
+    Write-Output $backupResult.Message
+    if ($backupResult.Failed) {
+        Stop-WithError "Update stopped: the data backup failed. Nothing was pulled or installed."
+    }
+    $Backup = $backupResult.Path
+}
+
+if ($Version) {
+    Write-Output "Fetching tags from GitHub..."
+    & git fetch --tags --quiet origin 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "The data backup is at $Backup"
+        Stop-WithError "GitHub could not be reached, so tag $Version was not fetched. Check the connection, then run the script again."
+    }
+    $tagFound = & git rev-parse --verify --quiet "refs/tags/$Version"
+    if (-not $tagFound) {
+        Stop-WithError "There is no tag $Version in this copy. Run: git tag --list    Then run the script again."
+    }
+    Write-Output "Switching to tag $Version..."
+    & git -c advice.detachedHead=false checkout "tags/$Version"
+    if ($LASTEXITCODE -ne 0) {
+        Stop-WithError "git could not switch to tag $Version. Nothing was installed. The data backup is at $Backup"
+    }
+}
+else {
+    Write-Output "Pulling the latest changes from GitHub..."
+    $Pull = & git pull --ff-only 2>&1
+    $PullExit = $LASTEXITCODE
+    $Pull | ForEach-Object { Write-Output "$_" }
+    if ($PullExit -ne 0) {
+        $PullText = ($Pull | Out-String)
+        if ($PullText -match 'untracked working tree files would be overwritten') {
+            Stop-WithError "Update stopped: GitHub added a file with the same name as an untracked file in this copy. Move that file away or delete it, then run the script again."
+        }
+        $Ahead = & git rev-list --count "@{upstream}..HEAD" 2>$null
+        $Behind = & git rev-list --count "HEAD..@{upstream}" 2>$null
+        if ($Ahead -and $Behind -and [int]$Ahead -gt 0 -and [int]$Behind -gt 0) {
+            Stop-WithError ("Update stopped: this copy has {0} commit(s) that are not on GitHub, and GitHub has {1} new one(s). Push your commits, or run: git reset --hard origin/main    Then run this script again." -f $Ahead, $Behind)
+        }
+        Stop-WithError "Update stopped: git pull failed, so nothing was reinstalled. Read the git message above, then run the script again."
+    }
 }
 
 $AfterText = & git rev-parse --short HEAD
 $After = "$AfterText".Trim()
 if ($After -eq $Before) {
     Write-Output "Already up to date at $After."
+}
+elseif ($Version) {
+    Write-Output "Now on tag $Version (commit $After)."
+    Write-Output "Run the script without -Version to return to branch main."
 }
 else {
     Write-Output "Updated from $Before to $After."
@@ -141,8 +458,24 @@ else {
 Write-Output "Installing the Windows app..."
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Install
 if ($LASTEXITCODE -ne 0) {
-    Stop-WithError "The install failed. The checkout is updated, but the app may not start. Read the output above, then run scripts\install_windows.ps1 by hand."
+    Invoke-Rollback -Result "install failed" -Reason "scripts\install_windows.ps1 did not finish. Read the output above." -BackupPath $Backup -OldCommit $Before -RootPath $Root -DataPath $DataDir -SkipRestart:$NoRestart
 }
 
+if (-not $NoRestart) {
+    Write-Output "Starting T.I.M. again..."
+    $started = Start-TimApp -RootPath $Root -Seconds 45
+    if ($started.Message) { Write-Output $started.Message }
+    if (-not $started.Started) {
+        Invoke-Rollback -Result "start check failed" -Reason "T.I.M. did not answer on $HealthUrl after 45 seconds." -BackupPath $Backup -OldCommit $Before -RootPath $Root -DataPath $DataDir
+    }
+    Write-Output "T.I.M. is running on $HealthUrl"
+}
+
+Write-UpdateLog -DataPath $DataDir -ResultText "finished" -FromCommit $Before -ToCommit $After -Extra ("backup=$Backup")
 Write-Output "Update finished at commit $After."
-Write-Output "Open T.I.M. from the Desktop or Start Menu shortcut."
+if ($NoRestart) {
+    Write-Output "Open T.I.M. from the Desktop or Start Menu shortcut."
+}
+else {
+    Write-Output "T.I.M. is open in its window."
+}
