@@ -176,6 +176,8 @@ def build(device_id: int, signal: str = "rpm", days: int | None = None,
             cell["mean"] = round(cell["mean"] + (value - cell["mean"]) / cell["n"], 3)
 
     times = [sample["t"] for sample in samples]
+    covered = sum(1 for row in grid for cell in row if cell is not None)
+    total_cells = len(grid) * len(RPM_BINS)
     return {
         "device_id": int(device_id),
         "signal": key,
@@ -201,14 +203,9 @@ def build(device_id: int, signal: str = "rpm", days: int | None = None,
         },
         "window": {"from": min(times) if times else None, "to": max(times) if times else None},
         "coverage": {
-            "cells": sum(1 for row in grid for cell in row if cell is not None),
-            "total": len(grid) * len(RPM_BINS),
-            "pct": round(
-                sum(1 for row in grid for cell in row if cell is not None)
-                / max(1, len(grid) * len(RPM_BINS))
-                * 100.0,
-                1,
-            ),
+            "cells": covered,
+            "total": total_cells,
+            "pct": round(covered / max(1, total_cells) * 100.0, 1),
         },
         "filters": {"days": days, "sources": sorted(sources) if sources else ["live", "replay", "import"]},
         "note": NOTE,

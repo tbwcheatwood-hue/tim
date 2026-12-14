@@ -80,23 +80,6 @@ function stamp(value) {
   return date.toLocaleString();
 }
 
-/**
- * Compare one scan with the next older one, using the code lists.
- *
- * The route also returns new_codes and gone_codes, but those names are the
- * other way round: its "new" list holds the codes a scan no longer reports.
- * This panel builds its own difference from `codes` so each label is true.
- */
-export function codeDiff(scan, older) {
-  const codes = Array.isArray(scan && scan.codes) ? scan.codes.map(String) : [];
-  if (!older) return { added: [], absent: [] };
-  const before = Array.isArray(older.codes) ? older.codes.map(String) : [];
-  return {
-    added: codes.filter((code) => !before.includes(code)),
-    absent: before.filter((code) => !codes.includes(code)),
-  };
-}
-
 /* ------------------------------------------------------------- module ---- */
 
 export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
@@ -277,14 +260,16 @@ export function createModuleScan({ root, deviceId, fetchJson, onError } = {}) {
       row.append(el("p", "ms-history-diff ms-muted", "The first stored scan for this profile, so there is nothing to compare it with."));
       return row;
     }
-    const diff = codeDiff(scan, older);
-    if (diff.added.length) {
-      row.append(el("p", "ms-history-diff", `New since the previous scan: ${diff.added.join(", ")}`));
+    // The route already compares each scan with the older one below it.
+    const added = Array.isArray(scan.new_codes) ? scan.new_codes : [];
+    const absent = Array.isArray(scan.gone_codes) ? scan.gone_codes : [];
+    if (added.length) {
+      row.append(el("p", "ms-history-diff", `New since the previous scan: ${added.join(", ")}`));
     }
-    if (diff.absent.length) {
-      row.append(el("p", "ms-history-diff", `No longer reported: ${diff.absent.join(", ")}`));
+    if (absent.length) {
+      row.append(el("p", "ms-history-diff", `No longer reported: ${absent.join(", ")}`));
     }
-    if (!diff.added.length && !diff.absent.length) {
+    if (!added.length && !absent.length) {
       row.append(el("p", "ms-history-diff ms-muted", "The same codes as the previous scan."));
     }
     return row;

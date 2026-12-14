@@ -67,7 +67,7 @@ def test_a_clear_mismatch_is_refused_and_stores_nothing(client):
     forced = _upload(client, hrv, force=True)
     assert forced.status_code == 409
     assert forced.json()["reason"] == "vin-mismatch"
-    assert crv != hrv
+    assert crv != hrv  # the two profiles stay separate
 
 
 def test_a_profile_without_a_vin_asks_before_it_accepts(client):

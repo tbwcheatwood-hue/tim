@@ -1589,9 +1589,6 @@ def storage_report() -> dict:
     captures = {row["device_id"]: row for row in _rows(
         "SELECT device_id, COUNT(*) AS count, COALESCE(SUM(LENGTH(payload_json)), 0) AS bytes FROM captures GROUP BY device_id"
     )}
-    sessions = {row["device_id"]: row for row in _rows(
-        "SELECT device_id, COUNT(*) AS count FROM telemetry_sessions GROUP BY device_id"
-    )}
     samples = {row["device_id"]: row for row in _rows(
         """SELECT telemetry_sessions.device_id AS device_id, COUNT(telemetry_samples.id) AS count
            FROM telemetry_samples JOIN telemetry_sessions ON telemetry_sessions.id = telemetry_samples.session_id
@@ -1600,14 +1597,12 @@ def storage_report() -> dict:
     rows = []
     for device in devices:
         capture = captures.get(device["id"], {})
-        session = sessions.get(device["id"], {})
         sample = samples.get(device["id"], {})
         rows.append({
             "device_id": device["id"],
             "name": device["nickname"] or device["name"],
             "captures": int(capture.get("count") or 0),
             "capture_bytes": int(capture.get("bytes") or 0),
-            "sessions": int(session.get("count") or 0),
             "samples": int(sample.get("count") or 0),
         })
     try:

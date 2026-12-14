@@ -64,15 +64,6 @@ function note(text) {
 let fleetToken = 0;
 let fleetCard = null;
 
-function ensureFleetStyles() {
-  if (document.getElementById("tim-fleet-css")) return;
-  const link = document.createElement("link");
-  link.id = "tim-fleet-css";
-  link.rel = "stylesheet";
-  link.href = "/static/css/garage.css";
-  document.head.append(link);
-}
-
 /** Bytes as the owner reads them: one decimal, kB or MB. */
 function bytesLabel(value) {
   const bytes = Number(value);
@@ -595,7 +586,6 @@ function startPolling() {
 }
 
 function boot() {
-  ensureFleetStyles();
   bindShell();
   showWorkspace(current);
   startPolling();
