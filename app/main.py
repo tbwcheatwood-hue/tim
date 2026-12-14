@@ -1830,6 +1830,15 @@ def api_capture(capture_id: int):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.delete("/api/captures/{capture_id}")
+def api_capture_delete(capture_id: int):
+    row = db.delete_capture(capture_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="capture not found")
+    return {"ok": True, "deleted": {"id": row["id"], "device_id": row["device_id"],
+                                      "filename": row["filename"], "samples": row["rows"]}}
+
+
 @app.get("/api/captures/{capture_id}/export")
 def api_capture_export(capture_id: int):
     try:

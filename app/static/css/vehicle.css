@@ -279,6 +279,12 @@
   border-radius: 10px;
 }
 
+/* .veh-row sets display: flex, which wins over the hidden attribute: without
+   this rule an empty bordered bar shows when no replay is running. */
+.vehicle-workspace .veh-replay-controls[hidden] {
+  display: none;
+}
+
 @media (max-width: 480px) {
   .vehicle-workspace {
     padding: 8px;

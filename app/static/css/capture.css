@@ -37,6 +37,7 @@
 }
 .capture-workspace .cap-btn:focus-visible { outline: 3px solid #ffb300; outline-offset: 2px; }
 .capture-workspace .cap-import { border-color: #3f7d5a; }
+.capture-workspace .cap-danger { border-color: #8a4a4a; color: #e6b7b7; }
 
 .capture-workspace .cap-list { display: grid; gap: 10px; margin: 10px 0; }
 

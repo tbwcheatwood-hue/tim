@@ -1575,6 +1575,16 @@ def list_captures(device_id: int) -> list[dict]:
     )]
 
 
+def delete_capture(capture_id: int) -> dict | None:
+    """Remove one imported capture. The observed map reads this table, so its
+    samples stop counting once the row is gone."""
+    row = get_capture(capture_id)
+    if row is None:
+        return None
+    _run("DELETE FROM captures WHERE id = ?", (capture_id,))
+    return row
+
+
 def device_sample_sessions(device_id: int) -> list[dict]:
     return _rows(
         "SELECT id, device_id, started_at, ended_at, source_mode FROM telemetry_sessions "

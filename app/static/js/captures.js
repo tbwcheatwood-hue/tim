@@ -138,6 +138,7 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
       actions.append(button("Open", "cap-open", () => open(item.id)));
       actions.append(button("Export copy", "", () => exportCapture(item.id)));
       actions.append(button("Compare with…", "", () => chooseBaseline(item.id)));
+      actions.append(button("Delete", "cap-danger", () => deleteCapture(item)));
       card.append(actions);
       nodes.list.append(card);
     });
@@ -169,6 +170,27 @@ export function createCaptures({ root, deviceId, fetchJson, onError } = {}) {
       await refresh();
     } catch (error) {
       step(`Import refused: ${error.message}`, "warn");
+    }
+  }
+
+  async function deleteCapture(item) {
+    const name = String(item.filename || "this capture");
+    const ask =
+      `Delete ${name}? Its samples leave the observed engine map. ` +
+      "This cannot be undone.";
+    if (typeof window !== "undefined" && typeof window.confirm === "function" && !window.confirm(ask)) return;
+    try {
+      await fetchJson(`/api/captures/${item.id}`, { method: "DELETE" });
+      if (state.detail && state.detail.capture && Number(state.detail.capture.id) === Number(item.id)) {
+        state.detail = null;
+        nodes.detailBox.replaceChildren();
+      }
+      state.compare = null;
+      nodes.exportBox.replaceChildren();
+      step(`Deleted ${name}. Its samples are no longer in the observed map.`, "ok");
+      await refresh();
+    } catch (error) {
+      step(`Delete failed: ${error.message || String(error)}`, "warn");
     }
   }
 
