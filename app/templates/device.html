@@ -50,11 +50,12 @@
         <div id="diagram-stage" class="diagram-stage">
           <div id="diagram-wrap" class="diagram-wrap">
             <canvas id="diagram-canvas"></canvas>
+            <div id="pin-layer" class="pin-layer" aria-label="Diagram pins"></div>
             <div id="crop-box" class="crop-box" hidden></div>
           </div>
           <p id="viewer-empty" class="viewer-empty">Add a manual to start. Then pick a page and save the figure you use.</p>
         </div>
-        <p id="viewer-hint" class="muted">Drag to pan. Hold Shift and drag to mark a crop. The PDF is never changed.</p>
+        <p id="viewer-hint" class="muted">Drag to pan. Hold Shift and drag to mark a crop. Place a pin to mark a torque value, part number, or note on the page.</p>
         <div class="page-bar row">
           <button id="page-prev" class="tactile" type="button">Prev</button>
           <span id="page-label">Page &ndash;</span>
@@ -74,6 +75,18 @@
       <aside class="panel side-panel">
         <h2 id="detail-title">Source</h2>
         <div id="figure-detail" class="stack"></div>
+        <h2>Pins</h2>
+        <form id="pin-form" class="stack">
+          <select name="kind" aria-label="Pin kind">
+            <option value="torque">Torque</option>
+            <option value="part">Part number</option>
+            <option value="note">Note</option>
+          </select>
+          <input name="text" placeholder="63 Nm, 17111-P3Y-000, or a note" autocomplete="off">
+          <button id="pin-place" class="tactile" type="button">Place pin on page</button>
+        </form>
+        <p id="pin-note" class="muted" aria-live="polite"></p>
+        <ul id="annotation-list" class="plain-list"></ul>
         <h2>Legend</h2>
         <ul id="legend-list" class="plain-list"></ul>
         <form id="legend-form" class="stack">
@@ -143,6 +156,29 @@
         </div>
         <div class="trim-track" aria-hidden="true"><div id="trim-bar"></div></div>
         <canvas id="o2-spark" width="220" height="54" aria-label="O2 waveform"></canvas>
+        <h2>Live graph</h2>
+        <div id="chart-toggles" class="row chart-toggles" aria-label="Graph series"></div>
+        <canvas id="telemetry-chart" class="telemetry-chart" aria-label="Telemetry chart"></canvas>
+        <div class="row">
+          <button id="record-start" class="tactile" type="button">Record</button>
+          <button id="record-stop" class="tactile" type="button" disabled>Stop</button>
+          <span id="record-note" class="muted" aria-live="polite"></span>
+        </div>
+        <h2>Recordings</h2>
+        <select id="recording-select" aria-label="Recorded session"><option value="">No recordings</option></select>
+        <div class="row">
+          <label>Speed
+            <select id="replay-speed" aria-label="Replay speed">
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1x</option>
+              <option value="2">2x</option>
+            </select>
+          </label>
+          <button id="replay-start" class="tactile" type="button">Replay</button>
+        </div>
+        <label class="scrub-label">Scrub <input id="replay-scrub" type="range" min="0" max="0" step="0.1" value="0" disabled></label>
+        <canvas id="recording-chart" class="telemetry-chart" aria-label="Recorded session chart"></canvas>
+        <p id="replay-note" class="muted" aria-live="polite"></p>
         <h2>Fault codes</h2>
         <div id="dtc-pills" class="row"></div>
         <div class="row">

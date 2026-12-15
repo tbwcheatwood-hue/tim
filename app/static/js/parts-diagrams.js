@@ -31,21 +31,33 @@ const legendForm = document.getElementById("legend-form");
 const legendSuggestions = document.getElementById("legend-suggestions");
 const specList = document.getElementById("spec-list");
 const specEmpty = document.getElementById("spec-empty");
+const pinLayer = document.getElementById("pin-layer");
+const pinForm = document.getElementById("pin-form");
+const pinNote = document.getElementById("pin-note");
+const annotationList = document.getElementById("annotation-list");
 
 const viewer = new DiagramViewer({
   stage: document.getElementById("diagram-stage"),
   wrap: document.getElementById("diagram-wrap"),
   canvas: document.getElementById("diagram-canvas"),
   cropBox: document.getElementById("crop-box"),
+  pinLayer,
   onChange: () => updatePageBar(),
   onCrop: (crop) => {
     pendingCrop = crop;
     saveNote.textContent = "Crop marked. Press Save crop.";
   },
+  onPinPlaced: (point, pageIndex) => savePin(point, pageIndex),
+  onPinClick: (annotation) => {
+    selectedAnnotationId = annotation.id;
+    renderAnnotations();
+  },
 });
 
 let manuals = [];
 let figures = [];
+let annotations = [];
+let selectedAnnotationId = null;
 let activeFigure = null;
 let activeManualId = null;
 let pendingCrop = null;
@@ -68,6 +80,113 @@ function note(text, className = "muted", tag = "li") {
 
 function fileUrl(manualId) {
   return `/api/manuals/${manualId}/file`;
+}
+
+const PIN_KIND_LABELS = { torque: "Torque", part: "Part", note: "Note" };
+
+async function loadAnnotations() {
+  if (!activeFigure) {
+    annotations = [];
+    selectedAnnotationId = null;
+    viewer.setAnnotations([], null);
+    renderAnnotations();
+    return;
+  }
+  const figureId = activeFigure.id;
+  try {
+    const data = await api(`/api/figures/${figureId}/annotations`);
+    if (!activeFigure || activeFigure.id !== figureId) return;
+    annotations = data.annotations || [];
+  } catch (error) {
+    annotations = [];
+  }
+  if (selectedAnnotationId != null && !annotations.some((item) => item.id === selectedAnnotationId)) {
+    selectedAnnotationId = null;
+  }
+  viewer.setAnnotations(annotations, selectedAnnotationId);
+  renderAnnotations();
+}
+
+function renderAnnotations() {
+  annotationList.innerHTML = "";
+  if (!activeFigure) {
+    annotationList.append(note("Select a saved diagram to see its pins."));
+    return;
+  }
+  if (!annotations.length) {
+    annotationList.append(note("No pin yet. Type a torque value, part number, or note, then place it on the page."));
+    return;
+  }
+  annotations.forEach((annotation) => {
+    const item = document.createElement("li");
+    item.className = "pin-item";
+    if (annotation.id === selectedAnnotationId) item.classList.add("selected");
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = `pin-chip pin-chip-${annotation.kind || "note"}`;
+    pick.textContent = `${PIN_KIND_LABELS[annotation.kind] || annotation.kind || "Note"}: ${annotation.text}`;
+    pick.addEventListener("click", () => {
+      selectedAnnotationId = selectedAnnotationId === annotation.id ? null : annotation.id;
+      viewer.setAnnotations(annotations, selectedAnnotationId);
+      renderAnnotations();
+    });
+    const where = document.createElement("span");
+    where.className = "muted small";
+    where.textContent = ` page ${annotation.page_index + 1}`;
+    item.append(pick, where);
+    if (annotation.id === selectedAnnotationId) {
+      const drop = document.createElement("button");
+      drop.type = "button";
+      drop.className = "tactile";
+      drop.textContent = "Delete pin";
+      drop.addEventListener("click", async () => {
+        try {
+          await api(`/api/annotations/${annotation.id}`, { method: "DELETE" });
+          pinNote.textContent = `Removed pin \"${annotation.text}\".`;
+          selectedAnnotationId = null;
+          await loadAnnotations();
+        } catch (error) {
+          pinNote.textContent = error.message;
+        }
+      });
+      item.append(drop);
+    }
+    annotationList.append(item);
+  });
+}
+
+async function savePin(point, pageIndex) {
+  if (!activeFigure) {
+    pinNote.textContent = "Select a saved diagram first.";
+    return;
+  }
+  const kind = pinForm.elements.kind.value;
+  const text = pinForm.elements.text.value.trim();
+  if (!text) {
+    pinNote.textContent = "Type the pin text first.";
+    return;
+  }
+  try {
+    const created = await api(`/api/figures/${activeFigure.id}/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        page_index: pageIndex,
+        x: Math.round(point.x * 10000) / 10000,
+        y: Math.round(point.y * 10000) / 10000,
+        kind,
+        text,
+      }),
+    });
+    annotations = [...annotations, created];
+    selectedAnnotationId = created.id;
+    pinForm.reset();
+    viewer.setAnnotations(annotations, selectedAnnotationId);
+    renderAnnotations();
+    pinNote.textContent = `Pinned \"${created.text}\" on page ${created.page_index + 1}.`;
+  } catch (error) {
+    pinNote.textContent = error.message;
+  }
 }
 
 function manualById(manualId) {
@@ -137,7 +256,10 @@ function renderManuals() {
         }
         if (activeFigure && activeFigure.manual_id === manual.id) {
           activeFigure = null;
+          annotations = [];
+          selectedAnnotationId = null;
           renderDetail();
+          loadAnnotations();
         }
         legendSuggestions.innerHTML = "";
         await refresh();
@@ -226,6 +348,7 @@ function renderDetail() {
       activeFigure = null;
       await refresh();
       renderDetail();
+      loadAnnotations();
       saveNote.textContent = "Diagram deleted.";
     } catch (error) {
       saveNote.textContent = error.message;
@@ -362,6 +485,7 @@ async function selectManual(manualId) {
   pendingCrop = null;
   viewerTitle.textContent = manual.filename;
   renderDetail();
+  loadAnnotations();
   if (manual.file_missing) {
     viewer.clear();
     viewerEmpty.hidden = false;
@@ -382,8 +506,10 @@ async function selectFigure(figure) {
   activeManualId = figure.manual_id;
   pendingCrop = null;
   viewerTitle.textContent = figure.title;
+  selectedAnnotationId = null;
   renderDetail();
   loadLegendSuggestions();
+  loadAnnotations();
   const manual = manualById(figure.manual_id);
   if (!manual || manual.file_missing) {
     viewer.clear();
@@ -520,6 +646,30 @@ manualForm.addEventListener("submit", async (event) => {
   } catch (error) {
     manualNote.textContent = error.message;
   }
+});
+
+function armPin() {
+  if (!activeFigure) {
+    pinNote.textContent = "Select a saved diagram first.";
+    return;
+  }
+  if (!viewer.page) {
+    pinNote.textContent = "Open the diagram page first.";
+    return;
+  }
+  if (!pinForm.elements.text.value.trim()) {
+    pinNote.textContent = "Type the pin text first.";
+    pinForm.elements.text.focus();
+    return;
+  }
+  viewer.startPinPlacement();
+  pinNote.textContent = "Click the page where the pin belongs.";
+}
+
+document.getElementById("pin-place").addEventListener("click", armPin);
+pinForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  armPin();
 });
 
 document.getElementById("zoom-in").addEventListener("click", () => viewer.zoomBy(1.25));

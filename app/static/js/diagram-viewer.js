@@ -3,7 +3,8 @@
  *
  * The page is drawn as it is in the PDF, so callouts, leader lines, labels and
  * image quality stay as the manual printed them. A crop is stored as a
- * fraction of the page, so it resolves at any zoom or screen size.
+ * fraction of the page, so it resolves at any zoom or screen size. Pins are
+ * stored as page fractions too, so they stay on the drawing while zooming.
  */
 import * as pdfjsLib from "/static/vendor/pdfjs/pdf.min.mjs";
 
@@ -21,13 +22,16 @@ function clamp(value, low, high) {
 }
 
 export class DiagramViewer {
-  constructor({ stage, wrap, canvas, cropBox, onChange, onCrop }) {
+  constructor({ stage, wrap, canvas, cropBox, pinLayer, onChange, onCrop, onPinPlaced, onPinClick }) {
     this.stage = stage;
     this.wrap = wrap;
     this.canvas = canvas;
     this.cropBox = cropBox;
+    this.pinLayer = pinLayer || null;
     this.onChange = onChange || (() => {});
     this.onCrop = onCrop || (() => {});
+    this.onPinPlaced = onPinPlaced || (() => {});
+    this.onPinClick = onPinClick || (() => {});
     this.docs = new Map();
     this.url = "";
     this.doc = null;
@@ -39,6 +43,9 @@ export class DiagramViewer {
     this.savedCrop = null;
     this.pendingCrop = null;
     this.cropMode = false;
+    this.pinMode = false;
+    this.annotations = [];
+    this.selectedPinId = null;
     this.renderQueue = Promise.resolve();
     this.drag = null;
     this.bindPointer();
@@ -78,11 +85,15 @@ export class DiagramViewer {
     this.page = null;
     this.savedCrop = null;
     this.pendingCrop = null;
+    this.cropMode = false;
+    this.pinMode = false;
+    this.stage.classList.remove("cropping", "placing-pin");
     this.canvas.width = 0;
     this.canvas.height = 0;
     this.canvas.style.width = "0px";
     this.canvas.style.height = "0px";
     this.cropBox.hidden = true;
+    this.drawAnnotations();
     this.onChange(this);
   }
 
@@ -147,6 +158,7 @@ export class DiagramViewer {
     }
     if (!drawn) return;
     this.drawCropBox();
+    this.drawAnnotations();
     this.onChange(this);
   }
 
@@ -200,7 +212,51 @@ export class DiagramViewer {
     this.cropBox.style.height = `${crop.h * height}px`;
   }
 
+  setAnnotations(annotations, selectedId = null) {
+    this.annotations = Array.isArray(annotations) ? annotations : [];
+    if (selectedId !== undefined) this.selectedPinId = selectedId;
+    this.drawAnnotations();
+  }
+
+  drawAnnotations() {
+    if (!this.pinLayer) return;
+    this.pinLayer.innerHTML = "";
+    if (!this.page) return;
+    const width = parseFloat(this.canvas.style.width) || 0;
+    const height = parseFloat(this.canvas.style.height) || 0;
+    if (!width || !height) return;
+    this.annotations
+      .filter((annotation) => Number(annotation.page_index) === this.pageIndex)
+      .forEach((annotation) => {
+        const pin = document.createElement("button");
+        pin.type = "button";
+        pin.className = `pin pin-${annotation.kind || "note"}`;
+        if (annotation.id === this.selectedPinId) pin.classList.add("selected");
+        pin.style.left = `${clamp(Number(annotation.x) || 0, 0, 1) * width}px`;
+        pin.style.top = `${clamp(Number(annotation.y) || 0, 0, 1) * height}px`;
+        pin.dataset.kind = annotation.kind || "note";
+        pin.dataset.annotationId = String(annotation.id);
+        pin.title = `${annotation.kind || "note"}: ${annotation.text || ""}`;
+        pin.setAttribute("aria-label", pin.title);
+        const badge = document.createElement("span");
+        badge.className = "pin-dot";
+        const label = document.createElement("span");
+        label.className = "pin-label";
+        label.textContent = annotation.text || annotation.kind || "note";
+        pin.append(badge, label);
+        pin.addEventListener("pointerdown", (event) => event.stopPropagation());
+        pin.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.selectedPinId = annotation.id;
+          this.drawAnnotations();
+          this.onPinClick(annotation);
+        });
+        this.pinLayer.append(pin);
+      });
+  }
+
   startCrop() {
+    this.stopPinPlacement();
     this.cropMode = true;
     this.stage.classList.add("cropping");
   }
@@ -210,9 +266,27 @@ export class DiagramViewer {
     this.stage.classList.remove("cropping");
   }
 
+  startPinPlacement() {
+    this.stopCrop();
+    this.pinMode = true;
+    this.stage.classList.add("placing-pin");
+  }
+
+  stopPinPlacement() {
+    this.pinMode = false;
+    this.stage.classList.remove("placing-pin");
+  }
+
   bindPointer() {
     this.stage.addEventListener("pointerdown", (event) => {
       if (!this.page) return;
+      if (this.pinMode && event.button === 0 && !event.shiftKey) {
+        event.preventDefault();
+        const point = this.point(event);
+        this.stopPinPlacement();
+        this.onPinPlaced(point, this.pageIndex);
+        return;
+      }
       if (event.shiftKey || this.cropMode) {
         event.preventDefault();
         const point = this.point(event);
