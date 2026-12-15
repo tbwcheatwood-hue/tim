@@ -65,6 +65,33 @@ def test_transcribe_and_host_degrade_cleanly(client):
         client.post("/api/voice/host", json={"enabled": False, "device_id": device_id})
 
 
+def test_voice_inject_does_not_replace_an_adapter_session(client):
+    device_id = client.post("/api/devices", json={"name": "Voice", "kind": "vehicle"}).json()["id"]
+    started = client.post(
+        f"/api/devices/{device_id}/telemetry/start",
+        json={"mode": "serial", "scenario": "healthy_idle"},
+    )
+    assert started.status_code == 200
+    assert started.json()["source_mode"] == "serial"
+
+    blocked = client.post(f"/api/devices/{device_id}/voice/command", json={"text": "inject vacuum leak"})
+    assert blocked.status_code == 200
+    assert "adapter" in blocked.json()["response_text"].lower()
+    state = client.get(f"/api/devices/{device_id}/telemetry/state").json()
+    assert state["source_mode"] == "serial"
+    sessions = client.get(f"/api/devices/{device_id}/telemetry/sessions").json()
+    assert len(sessions) == 1
+    assert sessions[0]["source_mode"] == "serial"
+
+    client.post(f"/api/devices/{device_id}/telemetry/stop")
+    allowed = client.post(f"/api/devices/{device_id}/voice/command", json={"text": "inject vacuum leak"})
+    assert allowed.status_code == 200
+    assert "test mode" in allowed.json()["response_text"].lower()
+    state = client.get(f"/api/devices/{device_id}/telemetry/state").json()
+    assert state["source_mode"] == "simulator"
+    client.post(f"/api/devices/{device_id}/telemetry/stop")
+
+
 def test_part_question_answers_with_verified_spec(client):
     from scripts.seed_demo import seed_demo
 

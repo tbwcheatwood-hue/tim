@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS telemetry_snapshots (
     trigger_reason TEXT NOT NULL,
     dtcs_json TEXT NOT NULL,
     pids_ring_json TEXT NOT NULL,
+    source_mode TEXT,
     ai_diagnosis_md TEXT
 );
 CREATE TABLE IF NOT EXISTS figures (
@@ -184,6 +185,9 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(manuals)")}
     if "sha256" not in columns:
         conn.execute("ALTER TABLE manuals ADD COLUMN sha256 TEXT")
+    snapshot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(telemetry_snapshots)")}
+    if "source_mode" not in snapshot_columns:
+        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN source_mode TEXT")
 
 
 def reset_db() -> None:
@@ -440,12 +444,13 @@ def add_snapshot(
     dtcs: list,
     ring: list,
     diagnosis_md: str,
+    source_mode: str | None = None,
 ) -> int:
     return _run(
         """INSERT INTO telemetry_snapshots
-           (session_id, device_id, captured_at, trigger_reason, dtcs_json, pids_ring_json, ai_diagnosis_md)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (session_id, device_id, now(), trigger_reason, json.dumps(dtcs), json.dumps(ring), diagnosis_md),
+           (session_id, device_id, captured_at, trigger_reason, dtcs_json, pids_ring_json, source_mode, ai_diagnosis_md)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (session_id, device_id, now(), trigger_reason, json.dumps(dtcs), json.dumps(ring), source_mode, diagnosis_md),
     )
 
 

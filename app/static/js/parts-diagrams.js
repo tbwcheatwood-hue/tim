@@ -28,6 +28,9 @@ const detail = document.getElementById("figure-detail");
 const detailTitle = document.getElementById("detail-title");
 const legendList = document.getElementById("legend-list");
 const legendForm = document.getElementById("legend-form");
+const legendSuggestions = document.getElementById("legend-suggestions");
+const specList = document.getElementById("spec-list");
+const specEmpty = document.getElementById("spec-empty");
 
 const viewer = new DiagramViewer({
   stage: document.getElementById("diagram-stage"),
@@ -235,12 +238,78 @@ function renderDetail() {
   });
 }
 
+function renderSpecs(specs) {
+  specList.innerHTML = "";
+  specEmpty.hidden = specs.length > 0;
+  specs.forEach((spec) => {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    const unit = spec.unit ? ` ${spec.unit}` : "";
+    const page = spec.source_page ? `, page ${spec.source_page}` : "";
+    text.textContent = `${spec.name}: ${spec.value}${unit} (${spec.verified ? "verified" : "unverified"}${page})`;
+    item.append(text);
+    if (!spec.verified) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "tactile";
+      button.textContent = "Verify";
+      button.addEventListener("click", async () => {
+        try {
+          await api(`/api/specs/${spec.id}/verify`, { method: "POST" });
+          await refresh();
+          loadLegendSuggestions();
+        } catch (error) {
+          manualNote.textContent = error.message;
+        }
+      });
+      item.append(button);
+    }
+    specList.append(item);
+  });
+}
+
+let legendTimer = null;
+async function loadLegendSuggestions() {
+  legendSuggestions.innerHTML = "";
+  const manual = manualById(activeManualId);
+  if (!manual) return;
+  const params = new URLSearchParams({ q: legendForm.elements.entry.value.trim(), manual_id: String(manual.id) });
+  try {
+    const data = await api(`/api/devices/${deviceId}/legend?${params.toString()}`);
+    if (!data.entries.length) {
+      legendSuggestions.append(note("No documented entry found. Leave the fields blank.", "muted"));
+      return;
+    }
+    data.entries.slice(0, 8).forEach((item) => {
+      const entry = document.createElement("li");
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "linkish";
+      pick.textContent = item.entry;
+      pick.addEventListener("click", () => {
+        legendForm.elements.entry.value = item.entry;
+        if (item.part_number) legendForm.elements.part_number.value = item.part_number;
+        legendSuggestions.innerHTML = "";
+      });
+      const source = document.createElement("span");
+      source.className = "muted small";
+      const page = item.page_index != null ? `, page ${item.page_index + 1}` : "";
+      source.textContent = ` ${item.source}${page}`;
+      entry.append(pick, source);
+      legendSuggestions.append(entry);
+    });
+  } catch (error) {
+    legendSuggestions.innerHTML = "";
+  }
+}
+
 async function refresh() {
   const payload = await api(`/api/devices/${deviceId}`);
   manuals = payload.manuals || [];
   figures = payload.figures || [];
   renderManuals();
   renderFigures();
+  renderSpecs(payload.specs || []);
   if (!manuals.length) {
     manualNote.textContent = "Add a manual when none is attached.";
   }
@@ -281,6 +350,7 @@ async function selectFigure(figure) {
   pendingCrop = null;
   viewerTitle.textContent = figure.title;
   renderDetail();
+  loadLegendSuggestions();
   const manual = manualById(figure.manual_id);
   if (!manual || manual.file_missing) {
     viewer.clear();
@@ -334,15 +404,18 @@ async function relinkManual(manual) {
     if (!file) return;
     const form = new FormData();
     form.append("file", file);
+    const describe = (result) => {
+      const match = result.verified ? "The file matches the original manual." : "It differs from the original manual.";
+      let text = `Relinked ${result.manual.filename}. ${match} Page count is ${result.page_count}.`;
+      if (result.adjusted_figures) {
+        text += ` ${result.adjusted_figures} saved diagram(s) moved to the last page.`;
+      }
+      return text;
+    };
     try {
       const result = await api(`/api/manuals/${manual.id}/relink`, { method: "POST", body: form });
       await refresh();
-      manualNote.textContent = result.verified
-        ? `Relinked ${result.manual.filename}. Page count matches.`
-        : `Relinked ${result.manual.filename}. Page count changed to ${result.page_count}.`;
-      if (result.adjusted_figures) {
-        manualNote.textContent += ` ${result.adjusted_figures} saved diagram(s) moved to the last page.`;
-      }
+      manualNote.textContent = describe(result);
     } catch (error) {
       if (/Confirm to replace it anyway/.test(error.message) && confirm(error.message)) {
         const retry = new FormData();
@@ -350,10 +423,7 @@ async function relinkManual(manual) {
         try {
           const result = await api(`/api/manuals/${manual.id}/relink?confirm_page_count=true`, { method: "POST", body: retry });
           await refresh();
-          manualNote.textContent = `Relinked ${result.manual.filename}. Page count is now ${result.page_count}.`;
-          if (result.adjusted_figures) {
-            manualNote.textContent += ` ${result.adjusted_figures} saved diagram(s) moved to the last page.`;
-          }
+          manualNote.textContent = describe(result);
         } catch (second) {
           manualNote.textContent = second.message;
         }
@@ -486,6 +556,12 @@ legendForm.addEventListener("submit", async (event) => {
     saveNote.textContent = error.message;
   }
 });
+
+legendForm.elements.entry.addEventListener("input", () => {
+  clearTimeout(legendTimer);
+  legendTimer = setTimeout(loadLegendSuggestions, 250);
+});
+legendForm.elements.entry.addEventListener("focus", loadLegendSuggestions);
 
 window.addEventListener("tim:tab", (event) => {
   if (event.detail.tab === "parts" && viewer.page) viewer.render();

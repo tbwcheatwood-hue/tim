@@ -219,6 +219,12 @@ function manualButton(queries) {
   return button;
 }
 
+function sourceLabel(mode) {
+  if (!mode) return "source not recorded";
+  if (mode === "simulator") return "Simulator (test mode)";
+  return `Adapter (${mode})`;
+}
+
 function renderDiagnosis(payload) {
   if (!payload || seenSnapshots.has(payload.snapshot_id)) return;
   if (payload.snapshot_id != null) seenSnapshots.add(payload.snapshot_id);
@@ -229,7 +235,7 @@ function renderDiagnosis(payload) {
   card.append(title);
   const source = document.createElement("p");
   source.className = "muted small";
-  source.textContent = `Snapshot ${payload.snapshot_id} · ${payload.source} · ${payload.ring_sample_count} samples`;
+  source.textContent = `Snapshot ${payload.snapshot_id} · ${payload.source} · ${sourceLabel(payload.source_mode)} · ${payload.ring_sample_count} samples`;
   card.append(source);
   (payload.root_causes || []).forEach((cause) => {
     const row = document.createElement("p");
@@ -262,12 +268,12 @@ async function loadSnapshots() {
       const open = document.createElement("button");
       open.type = "button";
       open.className = "linkish";
-      open.textContent = `${row.captured_at} · ${(row.dtcs || []).join(", ") || "no codes"}`;
+      open.textContent = `${row.captured_at} · ${(row.dtcs || []).join(", ") || "no codes"} · ${sourceLabel(row.source_mode)}`;
       open.addEventListener("click", () => {
         const card = document.createElement("article");
         card.className = "diagnosis-card";
         const title = document.createElement("h3");
-        title.textContent = `Snapshot ${row.id}`;
+        title.textContent = `Snapshot ${row.id} · ${sourceLabel(row.source_mode)}`;
         const text = document.createElement("pre");
         text.className = "markdown";
         text.textContent = row.ai_diagnosis_md || "No diagnosis text.";

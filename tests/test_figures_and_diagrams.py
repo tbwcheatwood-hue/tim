@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+
+import httpx
 from fastapi.testclient import TestClient
 from fpdf import FPDF
 
@@ -150,7 +154,8 @@ def test_image_only_pdf_can_be_cropped_without_ocr(client):
 
 def test_missing_manual_can_be_relinked_and_checked(client):
     device_id = _device(client)
-    manual = _upload(client, device_id, _pdf(["page one", "page two"]))
+    original = _pdf(["page one", "page two"])
+    manual = _upload(client, device_id, original)
     figure = client.post(
         f"/api/devices/{device_id}/figures",
         json={"manual_id": manual["id"], "title": "Saved crop", "page_index": 1},
@@ -169,6 +174,15 @@ def test_missing_manual_can_be_relinked_and_checked(client):
     assert wrong.status_code == 409
     assert not path.exists(), "a different manual is not swapped in silently"
 
+    # Same page count, different content: the hash check catches it.
+    same_count = client.post(
+        f"/api/manuals/{manual['id']}/relink",
+        files={"file": ("other.pdf", _pdf(["other one", "other two"]), "application/pdf")},
+    )
+    assert same_count.status_code == 409
+    assert "different content" in same_count.json()["detail"]
+    assert not path.exists()
+
     not_pdf = client.post(
         f"/api/manuals/{manual['id']}/relink",
         files={"file": ("notes.txt", b"not a pdf", "text/plain")},
@@ -177,11 +191,12 @@ def test_missing_manual_can_be_relinked_and_checked(client):
 
     good = client.post(
         f"/api/manuals/{manual['id']}/relink",
-        files={"file": ("crv.pdf", _pdf(["page one", "page two"]), "application/pdf")},
+        files={"file": ("crv.pdf", original, "application/pdf")},
     )
     assert good.status_code == 200
     assert good.json()["verified"] is True
     assert path.exists()
+    assert path.read_bytes() == original
     assert client.get(f"/api/figures/{figure['id']}").json()["manual_missing"] is False
 
     shorter = client.post(
@@ -218,9 +233,15 @@ def test_diagnostics_work_with_no_manual(client):
     snapshot = client.post(f"/api/devices/{device_id}/telemetry/snapshot")
     assert snapshot.status_code == 200
     assert snapshot.json()["root_causes"]
+    assert snapshot.json()["source_mode"] == "simulator"
     match = client.get(f"/api/devices/{device_id}/manual-match?q=maf_sensor").json()
     assert match["match"] is None
-    assert client.get(f"/api/devices/{device_id}/telemetry/snapshots").json()
+    saved = client.get(f"/api/devices/{device_id}/telemetry/snapshots").json()
+    assert saved[0]["source_mode"] == "simulator"
+    page = client.get(f"/devices/{device_id}").text
+    assert "Verified specs" in page
+    assert 'id="spec-list"' in page
+    assert 'id="legend-suggestions"' in page
 
 
 def test_verified_spec_gives_an_open_in_manual_link(client):
@@ -270,3 +291,96 @@ def test_hud_is_gone_and_legacy_links_redirect(client):
     assert client.get("/static/vendor/three/three.module.min.js").status_code == 404
     assert client.get("/static/js/parts-diagrams.js").status_code == 200
     assert client.get("/static/js/diagram-viewer.js").status_code == 200
+
+
+def test_legend_suggestions_come_from_documented_entries(client):
+    device_id = _device(client)
+    manual = _upload(client, device_id, _pdf(["Legend 7: Intake manifold. Torque: 22 Nm."]))
+    db.upsert_spec(device_id, "Intake manifold", "22", "Nm", 1, manual["id"], "17111-P3Y-000", 0, "intake_manifold")
+    listed = client.get(f"/api/devices/{device_id}/legend?q=intake&manual_id={manual['id']}").json()["entries"]
+    spec_hit = next(item for item in listed if item["part_number"] == "17111-P3Y-000")
+    assert spec_hit["entry"].startswith("Intake manifold")
+    assert spec_hit["page_index"] == 0
+    text_hits = client.get(f"/api/devices/{device_id}/legend?q=torque&manual_id={manual['id']}").json()["entries"]
+    assert any(item["source"] == "manual text" for item in text_hits)
+    assert client.get(f"/api/devices/{device_id}/legend?q=intake&manual_id=999999").json()["entries"] == []
+
+
+def test_upload_and_relink_do_not_block_other_routes(client):
+    import app.main as main_module
+
+    device_id = _device(client)
+    original = _pdf(["page one"])
+    real_ingest = main_module.ingest_pdf
+    real_extract = main_module.extract_pages
+
+    def slow_ingest(*args, **kwargs):
+        time.sleep(0.4)
+        return real_ingest(*args, **kwargs)
+
+    def slow_extract(*args, **kwargs):
+        time.sleep(0.4)
+        return real_extract(*args, **kwargs)
+
+    async def upload_while_serving() -> tuple[float, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            started = time.perf_counter()
+            upload = asyncio.create_task(
+                http.post(
+                    f"/api/devices/{device_id}/manuals",
+                    files={"file": ("slow.pdf", original, "application/pdf")},
+                )
+            )
+            await asyncio.sleep(0.02)
+            health = await http.get("/api/health")
+            elapsed = time.perf_counter() - started
+            assert health.status_code == 200
+            upload_response = await upload
+            return elapsed, upload_response
+
+    async def relink_while_serving(manual_id: int) -> tuple[float, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            started = time.perf_counter()
+            relink = asyncio.create_task(
+                http.post(
+                    f"/api/manuals/{manual_id}/relink",
+                    files={"file": ("slow.pdf", original, "application/pdf")},
+                )
+            )
+            await asyncio.sleep(0.02)
+            health = await http.get("/api/health")
+            elapsed = time.perf_counter() - started
+            assert health.status_code == 200
+            relink_response = await relink
+            return elapsed, relink_response
+
+    main_module.ingest_pdf = slow_ingest
+    try:
+        elapsed, uploaded = asyncio.run(upload_while_serving())
+    finally:
+        main_module.ingest_pdf = real_ingest
+    assert uploaded.status_code == 200, uploaded.text
+    assert elapsed < 0.25, f"upload blocked other routes for {elapsed:.2f}s"
+    manual_id = uploaded.json()["id"]
+    manual_path(db.get_manual(manual_id)).unlink()
+
+    main_module.extract_pages = slow_extract
+    try:
+        elapsed, relinked = asyncio.run(relink_while_serving(manual_id))
+    finally:
+        main_module.extract_pages = real_extract
+    assert relinked.status_code == 200, relinked.text
+    assert relinked.json()["verified"] is True
+    assert elapsed < 0.25, f"relink blocked other routes for {elapsed:.2f}s"
+
+
+def test_old_snapshot_table_gains_source_mode(client):
+    client.post("/api/devices", json={"name": "Old data", "kind": "vehicle"})
+    db._run("ALTER TABLE telemetry_snapshots DROP COLUMN source_mode")
+    before = {row["name"] for row in db._rows("PRAGMA table_info(telemetry_snapshots)")}
+    assert "source_mode" not in before
+    db.init_db()
+    after = {row["name"] for row in db._rows("PRAGMA table_info(telemetry_snapshots)")}
+    assert "source_mode" in after

@@ -31,6 +31,9 @@
         <h2>Saved diagrams</h2>
         <ul id="figure-list" class="plain-list"></ul>
         <p id="figure-empty" class="muted">Select a diagram when none is saved.</p>
+        <h2>Verified specs</h2>
+        <ul id="spec-list" class="plain-list"></ul>
+        <p id="spec-empty" class="muted">No spec is stored yet. Upload a manual to extract candidates.</p>
       </aside>
 
       <section class="panel viewer-panel">
@@ -75,11 +78,12 @@
         <ul id="legend-list" class="plain-list"></ul>
         <form id="legend-form" class="stack">
           <input name="label" placeholder="Callout label, e.g. 7">
-          <input name="entry" placeholder="Legend entry, e.g. Intake manifold">
+          <input name="entry" placeholder="Legend entry, e.g. Intake manifold" autocomplete="off">
           <input name="part_number" placeholder="Part number (optional)">
           <button class="tactile" type="submit">Link callout</button>
         </form>
-        <p class="muted">Leave a field blank when the manual does not document it.</p>
+        <ul id="legend-suggestions" class="suggestions" aria-label="Documented legend entries"></ul>
+        <p class="muted">Pick a documented entry from the list. Leave a field blank when the manual does not document it.</p>
       </aside>
     </div>
   </section>

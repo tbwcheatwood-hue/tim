@@ -172,14 +172,18 @@ async def handle_command(device_id: int, text: str, play_local: bool = False) ->
         elif command == "scenario":
             scenario = action.get("scenario")
             if scenario not in SCENARIOS:
-                response = "That demo scenario is not available."
+                response = "That test scenario is not available."
             else:
                 session = manager.get(device_id)
-                if session is None or session.mode != "simulator":
+                if session is None:
                     await manager.start(device_id, mode="simulator", scenario=scenario)
+                    response = f"Test mode scenario {scenario.replace('_', ' ')} is running."
+                elif session.mode != "simulator":
+                    # Test mode must not take over a live adapter session.
+                    response = "An adapter session is running. Disconnect it before you start test mode."
                 else:
                     await manager.set_scenario(device_id, scenario)
-                response = f"Demo scenario {scenario.replace('_', ' ')} is running."
+                    response = f"Test mode scenario {scenario.replace('_', ' ')} is running."
         elif command == "clear":
             session = manager.get(device_id)
             if session is None:

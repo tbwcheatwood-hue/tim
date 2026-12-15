@@ -339,7 +339,8 @@ async def api_upload_manual(device_id: int, file: UploadFile = File(...)):
     _device_or_404(device_id)
     data = await file.read()
     try:
-        return ingest_pdf(device_id, file.filename or "manual.pdf", data)
+        # Parsing and indexing a large PDF must not stall telemetry or other routes.
+        return await asyncio.to_thread(ingest_pdf, device_id, file.filename or "manual.pdf", data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -539,6 +540,8 @@ def api_manual_match(device_id: int, q: str = ""):
             manual = db.get_manual(spec["manual_id"])
             if not manual or manual["device_id"] != device_id or not manual_path(manual).exists():
                 continue
+            if manual["page_count"] and spec["source_page"] > manual["page_count"]:
+                continue
             return {
                 "match": {
                     "manual_id": spec["manual_id"],
@@ -552,6 +555,48 @@ def api_manual_match(device_id: int, q: str = ""):
     return {"match": None, "suggestions": search(device_id, q or "exploded view", limit=5)}
 
 
+def _relink_manual_sync(manual: dict, data: bytes, confirm_page_count: bool) -> dict:
+    """Check and store a replacement PDF. Runs in a worker thread."""
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="The replacement must be a PDF file")
+    try:
+        count = len(PdfReader(BytesIO(data)).pages)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="The replacement PDF could not be read") from exc
+    digest = hashlib.sha256(data).hexdigest()
+    original = manual.get("sha256")
+    # A manual saved before hashes were kept can only be checked by page count.
+    matches = digest == original if original else count == manual["page_count"]
+    if not matches and not confirm_page_count:
+        if count != manual["page_count"]:
+            detail = (
+                f"The replacement has {count} pages. This manual has {manual['page_count']}. "
+                "Confirm to replace it anyway."
+            )
+        else:
+            detail = (
+                "The replacement has the same page count but different content from the original manual. "
+                "Confirm to replace it anyway."
+            )
+        raise HTTPException(status_code=409, detail=detail)
+    path = manual_path(manual)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    pages = extract_pages(path)
+    db.replace_pages(manual["id"], pages)
+    db.update_manual_pages(manual["id"], len(pages))
+    index_pages(manual["device_id"], manual["id"], pages)
+    db.set_manual_file(manual["id"], manual["stored_name"], len(pages), digest)
+    adjusted = db.clamp_figures(manual["device_id"], manual["id"], len(pages))
+    return {
+        "manual": _manual_payload(db.get_manual(manual["id"])),
+        "verified": matches,
+        "page_count": len(pages),
+        "expected_page_count": manual["page_count"],
+        "adjusted_figures": adjusted,
+    }
+
+
 @app.post("/api/manuals/{manual_id}/relink")
 async def api_relink_manual(manual_id: int, file: UploadFile = File(...), confirm_page_count: bool = False):
     """Put a replacement PDF in place of a missing one, and check it first."""
@@ -559,36 +604,7 @@ async def api_relink_manual(manual_id: int, file: UploadFile = File(...), confir
     if not manual:
         raise HTTPException(status_code=404, detail="Manual not found")
     data = await file.read()
-    if not data.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="The replacement must be a PDF file")
-    try:
-        count = len(PdfReader(BytesIO(data)).pages)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="The replacement PDF could not be read") from exc
-    if count != manual["page_count"] and not confirm_page_count:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"The replacement has {count} pages. This manual has {manual['page_count']}. "
-                "Confirm to replace it anyway."
-            ),
-        )
-    path = manual_path(manual)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    pages = extract_pages(path)
-    db.replace_pages(manual_id, pages)
-    db.update_manual_pages(manual_id, len(pages))
-    index_pages(manual["device_id"], manual_id, pages)
-    db.set_manual_file(manual_id, manual["stored_name"], len(pages), hashlib.sha256(data).hexdigest())
-    adjusted = db.clamp_figures(manual["device_id"], manual_id, len(pages))
-    return {
-        "manual": _manual_payload(db.get_manual(manual_id)),
-        "verified": len(pages) == manual["page_count"],
-        "page_count": len(pages),
-        "expected_page_count": manual["page_count"],
-        "adjusted_figures": adjusted,
-    }
+    return await asyncio.to_thread(_relink_manual_sync, manual, data, confirm_page_count)
 
 
 @app.get("/api/devices/{device_id}/models3d/{filename}")

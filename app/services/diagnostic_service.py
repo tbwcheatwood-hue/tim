@@ -214,7 +214,14 @@ def render_markdown(summary: str, causes: list[dict], narrative: str | None) -> 
     return "\n".join(lines).strip()
 
 
-def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reason: str, session_id: int | None) -> dict:
+def diagnose(
+    device_id: int,
+    samples: list[dict],
+    dtcs: list[str],
+    trigger_reason: str,
+    session_id: int | None,
+    source_mode: str | None = None,
+) -> dict:
     device = db.get_device(device_id) or {"id": device_id, "name": "device"}
     vehicle = db.get_vehicle(device_id)
     causes = analyze(samples, dtcs)
@@ -230,7 +237,7 @@ def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reaso
     else:
         summary = causes[0]["detail"]
     markdown = render_markdown(summary, causes, narrative)
-    snapshot_id = db.add_snapshot(device_id, session_id, trigger_reason, dtcs, samples, markdown)
+    snapshot_id = db.add_snapshot(device_id, session_id, trigger_reason, dtcs, samples, markdown, source_mode)
     meshes: list[str] = []
     for cause in causes:
         for mesh in cause["suspect_meshes"]:
@@ -249,4 +256,5 @@ def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reaso
         "dtcs": dtcs,
         "latest_pids": latest,
         "ring_sample_count": len(samples),
+        "source_mode": source_mode,
     }
