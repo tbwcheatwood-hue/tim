@@ -3,9 +3,9 @@
 {% block body %}
 <main class="library">
   <h1>Telemetry and Interface Module (T.I.M.)</h1>
-  <p class="muted">Local device library, service manuals, and the shop-floor copilot. Nothing leaves this machine.</p>
+  <p class="muted">Local device library, service manuals, and OBD-II diagnostics. Nothing leaves this machine.</p>
   <div class="row">
-    <button id="load-demo" class="tactile copper" type="button">Load driveway demo</button>
+    <button id="load-demo" class="tactile copper" type="button">Load sample vehicle</button>
   </div>
   <section class="device-grid" aria-label="Devices">
     {% for device in devices %}
@@ -13,12 +13,12 @@
       <h2>{{ device.name }}</h2>
       <p class="muted">{{ device.year or "" }} {{ device.make or "" }} {{ device.model or "" }} {{ device.engine_code or "" }}</p>
       <div class="row">
-        <a href="/devices/{{ device.id }}">Open</a>
-        <a href="/devices/{{ device.id }}?hud=1">T.I.M. HUD</a>
+        <a href="/devices/{{ device.id }}">Parts &amp; Diagrams</a>
+        <a href="/devices/{{ device.id }}?tab=diagnostics">Diagnostics</a>
       </div>
     </article>
     {% else %}
-    <p>No devices yet. Create one or load the driveway demo.</p>
+    <p>No devices yet. Create one or load the sample vehicle.</p>
     {% endfor %}
   </section>
   <h2>New device</h2>
@@ -40,7 +40,7 @@
   document.getElementById("load-demo").addEventListener("click", async () => {
     const response = await fetch("/api/demo/seed", { method: "POST" });
     const data = await response.json();
-    location.href = data.hud_path;
+    location.href = data.path;
   });
   document.getElementById("create-device").addEventListener("submit", async (event) => {
     event.preventDefault();

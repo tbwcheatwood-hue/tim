@@ -115,22 +115,13 @@ def _answer_question(device_id: int, question: str) -> tuple[str, dict | None]:
     from app.services.extensions.obd import manager
     from app.services.vehicle import profile_text
 
-    mesh, _torque = match_part(question)
+    mesh = match_part(question)
     manual = None
     if mesh:
         text, page, highlight = _answer_part(device_id, question, mesh, mesh.replace("_", " "))
         if page or not text.startswith("No verified"):
             manual = {"type": "manual_sync", "action": "open", "page": page, "highlight": highlight}
-            scene = {
-                "type": "scene_command",
-                "explode": 0.45,
-                "view": None,
-                "isolate": mesh,
-                "focus": mesh,
-                "torque_sequence": "bolt" in question.lower() and "head" in question.lower(),
-                "highlight": [],
-            }
-            return text, {"scene": scene, "manual": manual}
+            return text, {"manual": manual}
     chunks = search(device_id, question, limit=3)
     session = manager.get(device_id)
     pids = (session.latest.get("pids") if session else None) or {}
@@ -165,9 +156,7 @@ async def handle_command(device_id: int, text: str, play_local: bool = False) ->
     response = routed.get("response_text")
     await bus.publish(device_id, {"type": "voice_state", "state": "thinking", "device_id": device_id})
 
-    if intent == "scene":
-        await bus.publish(device_id, action)
-    elif intent == "manual":
+    if intent == "manual":
         await bus.publish(device_id, action)
     elif intent == "obd":
         command = action.get("command")
@@ -202,23 +191,17 @@ async def handle_command(device_id: int, text: str, play_local: bool = False) ->
         mesh = action.get("mesh")
         answer, page, highlight = _answer_part(device_id, text, mesh, text)
         response = answer
-        scene = action.get("scene") or {}
         manual = action.get("manual") or {}
         if page:
             manual["page"] = page
             manual["highlight"] = highlight
         action["manual"] = manual
-        if scene:
-            await bus.publish(device_id, scene)
         if manual.get("page"):
             await bus.publish(device_id, manual)
     elif intent in {"diagnostic", "unknown"}:
         answer, extra = _answer_question(device_id, text)
         response = answer
         if extra:
-            if extra.get("scene"):
-                await bus.publish(device_id, extra["scene"])
-                action["scene"] = extra["scene"]
             if extra.get("manual") and extra["manual"].get("page"):
                 await bus.publish(device_id, extra["manual"])
                 action["manual"] = extra["manual"]

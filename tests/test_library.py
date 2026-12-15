@@ -1,4 +1,4 @@
-"""Device library, branding, and the seeded showcase."""
+"""Device library, branding, and the seeded sample vehicle."""
 
 from scripts.seed_demo import seed_demo
 
@@ -16,7 +16,9 @@ def test_branding_and_library(client):
     assert device["model3d_id"] == "home_plumbing_hvac"
     page = client.get(f"/devices/{device['id']}")
     assert page.status_code == 200
-    assert "Launch T.I.M. HUD" in page.text
+    assert "Parts &amp; Diagrams" in page.text
+    assert "Diagnostics" in page.text
+    assert "Launch T.I.M. HUD" not in page.text
     viewer = client.get(f"/viewer/{device['id']}")
     assert viewer.status_code == 200
     settings = client.get("/settings")
@@ -26,8 +28,10 @@ def test_branding_and_library(client):
 
 def test_seed_showcase_binds_head_bolts(client):
     info = seed_demo()
-    part = client.get(f"/api/devices/{info['device_id']}/parts/cylinder_head").json()
-    assert part["hotspot"]["manual_page"] == 42
-    assert any(spec["value"] == "63" and spec["verified"] for spec in part["specs"])
+    device = client.get(f"/api/devices/{info['device_id']}").json()
+    assert device["manuals"]
+    assert device["manuals"][0]["file_missing"] is False
+    assert any(spec["value"] == "63" and spec["verified"] for spec in device["specs"])
+    assert device["figures"] == []
     health = client.get("/api/health")
     assert health.json()["name"] == "Telemetry and Interface Module (T.I.M.)"

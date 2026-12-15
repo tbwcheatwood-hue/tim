@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS manuals (
     filename TEXT NOT NULL,
     stored_name TEXT NOT NULL,
     page_count INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS manual_pages (
@@ -98,19 +99,18 @@ CREATE TABLE IF NOT EXISTS telemetry_snapshots (
     pids_ring_json TEXT NOT NULL,
     ai_diagnosis_md TEXT
 );
-CREATE TABLE IF NOT EXISTS part_hotspots (
+CREATE TABLE IF NOT EXISTS figures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    model_id TEXT NOT NULL,
-    mesh_name TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    subsystem TEXT,
-    spec_query TEXT,
-    manual_page INTEGER,
-    part_number TEXT,
-    service_interval TEXT,
-    dtc_codes_json TEXT DEFAULT '[]',
-    UNIQUE(device_id, model_id, mesh_name)
+    manual_id INTEGER NOT NULL REFERENCES manuals(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    page_index INTEGER NOT NULL,
+    printed_page TEXT,
+    crop_json TEXT NOT NULL DEFAULT '{"x": 0, "y": 0, "w": 1, "h": 1}',
+    legend_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS voice_audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,10 +172,18 @@ def init_db() -> None:
         conn = _connect()
         try:
             conn.executescript(SCHEMA)
+            _add_missing_columns(conn)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.commit()
         finally:
             conn.close()
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """Older databases keep their rows; new columns are added in place."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(manuals)")}
+    if "sha256" not in columns:
+        conn.execute("ALTER TABLE manuals ADD COLUMN sha256 TEXT")
 
 
 def reset_db() -> None:
@@ -201,9 +209,6 @@ def create_device(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (name, kind, year, make, model, engine_code, notes, model3d_id, now()),
     )
-    from app.services.vehicle import seed_default_hotspots
-
-    seed_default_hotspots(device_id, model3d_id)
     if kind == "vehicle":
         upsert_vehicle(device_id, {"year": year, "make": make, "model": model, "engine_code": engine_code})
     return get_device(device_id)
@@ -275,10 +280,17 @@ def get_vehicle(device_id: int) -> dict | None:
     return row
 
 
-def add_manual(device_id: int, filename: str, stored_name: str, page_count: int = 0) -> int:
+def add_manual(device_id: int, filename: str, stored_name: str, page_count: int = 0, sha256: str | None = None) -> int:
     return _run(
-        "INSERT INTO manuals (device_id, filename, stored_name, page_count, created_at) VALUES (?, ?, ?, ?, ?)",
-        (device_id, filename, stored_name, page_count, now()),
+        "INSERT INTO manuals (device_id, filename, stored_name, page_count, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (device_id, filename, stored_name, page_count, sha256, now()),
+    )
+
+
+def set_manual_file(manual_id: int, stored_name: str, page_count: int, sha256: str | None) -> None:
+    _run(
+        "UPDATE manuals SET stored_name = ?, page_count = ?, sha256 = ? WHERE id = ?",
+        (stored_name, page_count, sha256, manual_id),
     )
 
 
@@ -445,68 +457,131 @@ def list_snapshots(device_id: int) -> list[dict]:
     return rows
 
 
-def upsert_hotspot(device_id: int, model_id: str, mesh_name: str, fields: dict) -> dict:
-    current = get_hotspot(device_id, model_id, mesh_name) or {}
-    display = fields.get("display_name", current.get("display_name") or mesh_name.replace("_", " ").title())
-    payload = (
-        device_id,
-        model_id,
-        mesh_name,
-        display,
-        fields.get("subsystem", current.get("subsystem")),
-        fields.get("spec_query", current.get("spec_query")),
-        fields.get("manual_page", current.get("manual_page")),
-        fields.get("part_number", current.get("part_number")),
-        fields.get("service_interval", current.get("service_interval")),
-        json.dumps(fields.get("dtc_codes", current.get("dtc_codes") or [])),
-    )
-    _run(
-        """INSERT INTO part_hotspots
-           (device_id, model_id, mesh_name, display_name, subsystem, spec_query, manual_page, part_number, service_interval, dtc_codes_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(device_id, model_id, mesh_name) DO UPDATE SET
-             display_name=excluded.display_name,
-             subsystem=excluded.subsystem,
-             spec_query=excluded.spec_query,
-             manual_page=excluded.manual_page,
-             part_number=excluded.part_number,
-             service_interval=excluded.service_interval,
-             dtc_codes_json=excluded.dtc_codes_json""",
-        payload,
-    )
-    return get_hotspot(device_id, model_id, mesh_name)
+DEFAULT_CROP = {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
 
 
-def list_hotspots(device_id: int, model_id: str | None = None) -> list[dict]:
-    if model_id:
-        rows = _rows(
-            "SELECT * FROM part_hotspots WHERE device_id = ? AND model_id = ? ORDER BY mesh_name",
-            (device_id, model_id),
-        )
-    else:
-        rows = _rows("SELECT * FROM part_hotspots WHERE device_id = ? ORDER BY model_id, mesh_name", (device_id,))
-    for row in rows:
-        row["dtc_codes"] = json.loads(row.pop("dtc_codes_json") or "[]")
-    return rows
+def _clean_crop(crop: dict | None) -> dict:
+    """Crop is a fraction of the page, so it survives any zoom or screen size."""
+    source = crop or {}
+    try:
+        x = float(source.get("x", 0.0))
+        y = float(source.get("y", 0.0))
+        w = float(source.get("w", 1.0))
+        h = float(source.get("h", 1.0))
+    except (TypeError, ValueError):
+        return dict(DEFAULT_CROP)
+    x = max(0.0, min(1.0, x))
+    y = max(0.0, min(1.0, y))
+    w = max(0.001, min(1.0 - x, w))
+    h = max(0.001, min(1.0 - y, h))
+    return {"x": round(x, 5), "y": round(y, 5), "w": round(w, 5), "h": round(h, 5)}
 
 
-def get_hotspot(device_id: int, model_id: str, mesh_name: str) -> dict | None:
-    rows = _rows(
-        "SELECT * FROM part_hotspots WHERE device_id = ? AND model_id = ? AND mesh_name = ?",
-        (device_id, model_id, mesh_name),
-    )
-    if not rows:
-        return None
-    row = rows[0]
-    row["dtc_codes"] = json.loads(row.pop("dtc_codes_json") or "[]")
+def _clean_legend(legend: list | None) -> list[dict]:
+    entries: list[dict] = []
+    for item in legend or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        entry = str(item.get("entry") or "").strip()
+        part_number = str(item.get("part_number") or "").strip()
+        if not (label or entry or part_number):
+            continue
+        entries.append({"label": label, "entry": entry, "part_number": part_number})
+    return entries
+
+
+def _figure_row(row: dict) -> dict:
+    row["crop"] = json.loads(row.pop("crop_json") or "{}") or dict(DEFAULT_CROP)
+    row["legend"] = json.loads(row.pop("legend_json") or "[]")
     return row
 
 
-def delete_hotspot(device_id: int, model_id: str, mesh_name: str) -> None:
-    _run(
-        "DELETE FROM part_hotspots WHERE device_id = ? AND model_id = ? AND mesh_name = ?",
-        (device_id, model_id, mesh_name),
+def add_figure(
+    device_id: int,
+    manual_id: int,
+    title: str,
+    page_index: int,
+    printed_page: str | None = None,
+    crop: dict | None = None,
+    legend: list | None = None,
+    notes: str = "",
+) -> dict:
+    stamp = now()
+    figure_id = _run(
+        """INSERT INTO figures
+           (device_id, manual_id, title, page_index, printed_page, crop_json, legend_json, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            device_id,
+            manual_id,
+            title.strip() or "Diagram",
+            max(0, int(page_index)),
+            (printed_page or "").strip() or None,
+            json.dumps(_clean_crop(crop)),
+            json.dumps(_clean_legend(legend)),
+            notes or "",
+            stamp,
+            stamp,
+        ),
     )
+    return get_figure(figure_id)
+
+
+def list_figures(device_id: int) -> list[dict]:
+    rows = _rows("SELECT * FROM figures WHERE device_id = ? ORDER BY id DESC", (device_id,))
+    return [_figure_row(row) for row in rows]
+
+
+def get_figure(figure_id: int) -> dict | None:
+    rows = _rows("SELECT * FROM figures WHERE id = ?", (figure_id,))
+    return _figure_row(rows[0]) if rows else None
+
+
+def update_figure(figure_id: int, fields: dict) -> dict | None:
+    sets: list[str] = []
+    params: list[Any] = []
+    if "title" in fields and fields["title"] is not None:
+        sets.append("title = ?")
+        params.append(str(fields["title"]).strip() or "Diagram")
+    if "page_index" in fields and fields["page_index"] is not None:
+        sets.append("page_index = ?")
+        params.append(max(0, int(fields["page_index"])))
+    if "printed_page" in fields:
+        sets.append("printed_page = ?")
+        params.append((str(fields["printed_page"]).strip() or None) if fields["printed_page"] is not None else None)
+    if "crop" in fields and fields["crop"] is not None:
+        sets.append("crop_json = ?")
+        params.append(json.dumps(_clean_crop(fields["crop"])))
+    if "legend" in fields and fields["legend"] is not None:
+        sets.append("legend_json = ?")
+        params.append(json.dumps(_clean_legend(fields["legend"])))
+    if "notes" in fields and fields["notes"] is not None:
+        sets.append("notes = ?")
+        params.append(str(fields["notes"]))
+    if sets:
+        sets.append("updated_at = ?")
+        params.append(now())
+        params.append(figure_id)
+        _run(f"UPDATE figures SET {', '.join(sets)} WHERE id = ?", tuple(params))
+    return get_figure(figure_id)
+
+
+def delete_figure(figure_id: int) -> None:
+    _run("DELETE FROM figures WHERE id = ?", (figure_id,))
+
+
+def clamp_figures(device_id: int, manual_id: int, page_count: int) -> int:
+    """A shorter replacement PDF moves saved figures back inside the file."""
+    if page_count <= 0:
+        return 0
+    rows = _rows(
+        "SELECT id FROM figures WHERE device_id = ? AND manual_id = ? AND page_index >= ?",
+        (device_id, manual_id, page_count),
+    )
+    for row in rows:
+        _run("UPDATE figures SET page_index = ?, updated_at = ? WHERE id = ?", (page_count - 1, now(), row["id"]))
+    return len(rows)
 
 
 def add_voice_log(device_id: int | None, transcript: str, intent_type: str, action: dict, response_text: str) -> int:

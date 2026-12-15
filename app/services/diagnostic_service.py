@@ -1,10 +1,10 @@
-"""Telemetry and Interface Module (T.I.M.) — snapshot diagnosis and DTC scene commands."""
+"""Telemetry and Interface Module (T.I.M.) — snapshot diagnosis rules."""
 
 from __future__ import annotations
 
 from app import db
 from app.services.ai_manager import SHOP_FLOOR_PROMPT, ask
-from app.services.dtc_dictionary import get_dtc, meshes_for
+from app.services.dtc_dictionary import get_dtc
 from app.services.query_service import search
 from app.services.vehicle import profile_text
 
@@ -29,40 +29,6 @@ def _fmt(value: float | None, suffix: str, signed: bool = False) -> str:
     if signed:
         return f"{value:+.1f}{suffix}"
     return f"{value:.1f}{suffix}"
-
-
-def scene_for_dtcs(dtcs: list[str], pids: dict | None = None) -> dict:
-    pids = pids or {}
-    meshes = meshes_for(dtcs)
-    highlights = []
-    for mesh in meshes["primary"]:
-        highlights.append({"mesh": mesh, "role": "primary", "color": "#e53935", "tag": _tag(dtcs, pids)})
-    for mesh in meshes["secondary"]:
-        highlights.append({"mesh": mesh, "role": "secondary", "color": "#ffb300", "tag": ", ".join(dtcs)})
-    focus = meshes["primary"][0] if meshes["primary"] else None
-    return {
-        "type": "scene_command",
-        "explode": 0.55 if dtcs else 0.0,
-        "view": None,
-        "isolate": None,
-        "focus": focus,
-        "torque_sequence": False,
-        "highlight": highlights,
-        "dtcs": list(dtcs),
-    }
-
-
-def _tag(dtcs: list[str], pids: dict) -> str:
-    codes = set(dtcs)
-    if "P0171" in codes or "P0174" in codes:
-        return f"STFT {_fmt(pids.get('stft_b1'), '%', True)}  LTFT {_fmt(pids.get('ltft_b1'), '%', True)}"
-    if codes.intersection({"P0300", "P0301", "P0302", "P0303", "P0304"}):
-        return f"RPM {_fmt(pids.get('rpm'), '')}"
-    if codes.intersection({"P0128", "P0217", "P0125"}):
-        return f"Coolant {_fmt(pids.get('coolant_temp_c'), ' C')}"
-    if codes.intersection({"P0133", "P0134", "P0135"}):
-        return f"O2 {_fmt(pids.get('o2_b1s1_v'), ' V')}"
-    return ", ".join(dtcs)
 
 
 def _cause(title: str, confidence: float, detail: str, meshes: list[str], tests: list[str]) -> dict:
@@ -270,7 +236,6 @@ def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reaso
         for mesh in cause["suspect_meshes"]:
             if mesh not in meshes:
                 meshes.append(mesh)
-    scene = scene_for_dtcs(dtcs, latest)
     return {
         "snapshot_id": snapshot_id,
         "source": "rules+llm" if narrative else "rules",
@@ -281,7 +246,6 @@ def diagnose(device_id: int, samples: list[dict], dtcs: list[str], trigger_reaso
         "prompt": prompt,
         "llm_narrative_md": narrative,
         "markdown": markdown,
-        "scene_command": scene,
         "dtcs": dtcs,
         "latest_pids": latest,
         "ring_sample_count": len(samples),

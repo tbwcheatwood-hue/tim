@@ -23,13 +23,10 @@ from app.main import app
 REQUIRED = [
     "/static/manifest.webmanifest",
     "/static/css/style.css",
-    "/static/js/lab3d.js",
-    "/static/js/lab3d_models.js",
-    "/static/js/device-extensions.js",
-    "/static/vendor/three/three.module.min.js",
-    "/static/vendor/three/OrbitControls.js",
-    "/static/vendor/three/GLTFLoader.js",
-    "/static/vendor/three/BufferGeometryUtils.js",
+    "/static/js/workspace.js",
+    "/static/js/parts-diagrams.js",
+    "/static/js/diagram-viewer.js",
+    "/static/js/diagnostics.js",
     "/static/vendor/pdfjs/pdf.min.mjs",
     "/static/vendor/pdfjs/pdf.worker.min.mjs",
     "/static/icons/icon-192.png",
@@ -55,7 +52,8 @@ def main() -> None:
         device_id = created.json()["id"]
         page = client.get(f"/devices/{device_id}")
         assert page.status_code == 200
-        assert "Launch T.I.M. HUD" in page.text
+        assert "Parts &amp; Diagrams" in page.text
+        assert "Launch T.I.M. HUD" not in page.text
         with client.websocket_connect(f"/ws/garage/{device_id}") as socket:
             started = client.post(
                 f"/api/devices/{device_id}/telemetry/start",
@@ -63,7 +61,7 @@ def main() -> None:
             )
             assert started.status_code == 200
             message = socket.receive_json()
-            assert message["type"] in {"telemetry_tick", "dtc_alert", "scene_command", "voice_state"}
+            assert message["type"] in {"telemetry_tick", "dtc_alert", "voice_state"}
     print("smoke ok")
 
 

@@ -14,14 +14,6 @@ def test_router_is_fast_and_deterministic():
         route("explode the engine to 60%")
     assert (time.perf_counter() - started) / 50 < 0.1
 
-    assert route("explode the engine to 60%")["action"]["explode"] == 0.6
-    assert route("reassemble")["action"]["explode"] == 0
-    assert route("x-ray mode")["action"]["view"] == "xray"
-    assert route("isolate the alternator")["action"]["isolate"] == "alternator"
-    assert route("focus on the IACV")["action"]["focus"] == "iacv"
-    torque = route("show head bolt torque sequence")
-    assert torque["action"]["torque_sequence"] is True
-    assert torque["action"]["focus"] == "cylinder_head"
     assert route("pull codes")["action"]["command"] == "pull_codes"
     assert route("snapshot and diagnose")["action"]["command"] == "snapshot"
     assert route("inject vacuum leak")["action"]["scenario"] == "vacuum_leak_p0171"
@@ -31,8 +23,12 @@ def test_router_is_fast_and_deterministic():
     assert route("close manual")["action"]["action"] == "close"
     part = route("what's the torque spec on the cylinder head bolts?")
     assert part["intent_type"] == "part_spec"
-    assert part["action"]["scene"]["focus"] == "cylinder_head"
-    assert part["action"]["scene"]["torque_sequence"] is True
+    assert part["action"]["mesh"] == "cylinder_head"
+    assert "scene" not in part["action"]
+    # The removed 3D demo commands no longer reach a scene action.
+    for removed in ("explode the engine to 60%", "reassemble", "x-ray mode", "isolate the alternator", "focus on the IACV"):
+        assert route(removed)["intent_type"] in {"diagnostic", "unknown"}
+        assert route(removed)["action"]["type"] != "scene_command"
 
 
 def test_tts_is_48k_stereo_with_lead_in():

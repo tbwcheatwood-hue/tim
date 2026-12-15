@@ -23,7 +23,6 @@ def public_diagnosis(result: dict) -> dict:
         "dtcs": result["dtcs"],
         "latest_pids": result["latest_pids"],
         "ring_sample_count": result["ring_sample_count"],
-        "scene_command": result["scene_command"],
     }
 
 
@@ -35,5 +34,4 @@ async def take_snapshot(device_id: int, trigger_reason: str = "manual") -> dict:
     result = await asyncio.to_thread(diagnose, device_id, samples, dtcs, trigger_reason, session_id)
     payload = public_diagnosis(result)
     await bus.publish(device_id, {"type": "ai_diagnosis", "device_id": device_id, "diagnosis": payload})
-    await bus.publish(device_id, result["scene_command"])
     return payload

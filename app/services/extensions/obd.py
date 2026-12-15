@@ -10,7 +10,6 @@ from collections import deque
 from datetime import datetime, timezone
 
 from app.config import settings
-from app.services.diagnostic_service import scene_for_dtcs
 from app.services.extensions.obd_simulator import PID_KEYS, SCENARIOS, DrivewaySimulator
 from app.services.garage_bus import bus
 
@@ -331,11 +330,9 @@ class OBDSession:
         if self.mode not in {"serial", "rfcomm", "auto"}:
             raise RuntimeError(f"Unknown OBD mode: {self.mode}")
         if not self.port:
-            if self.mode == "auto":
-                self.mode = "simulator"
-                self.connected = True
-                return
-            raise RuntimeError("A serial or RFCOMM port is required")
+            # Test mode must be chosen on purpose. An adapter session never
+            # falls back to simulated data.
+            raise RuntimeError("A serial or RFCOMM port is required. Choose Test mode (simulator) to use simulated data.")
         try:
             import obd  # noqa: F401
 
@@ -356,7 +353,7 @@ class OBDSession:
         self.connected = True
 
     async def read_sample(self) -> dict:
-        if self.mode == "simulator" or self.adapter is None and self.mode == "simulator":
+        if self.mode == "simulator":
             self.connected = True
             return self.sim.tick()
         if self.adapter is None:
@@ -432,21 +429,6 @@ class OBDSession:
                         "device_id": self.device_id,
                         "dtcs": sample["dtcs"],
                         "pids": sample["pids"],
-                    },
-                )
-                await bus.publish(self.device_id, scene_for_dtcs(sample["dtcs"], sample["pids"]))
-            else:
-                await bus.publish(
-                    self.device_id,
-                    {
-                        "type": "scene_command",
-                        "explode": None,
-                        "highlight": [],
-                        "focus": None,
-                        "isolate": None,
-                        "torque_sequence": False,
-                        "view": None,
-                        "dtcs": [],
                     },
                 )
         return True

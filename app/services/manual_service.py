@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -26,7 +27,7 @@ def ingest_pdf(device_id: int, filename: str, data: bytes) -> dict:
         raise ValueError("Service manuals must be PDF files.")
     if not db.get_device(device_id):
         raise ValueError("Device not found.")
-    manual_id = db.add_manual(device_id, filename, f"{device_id}-{filename}", 0)
+    manual_id = db.add_manual(device_id, filename, f"{device_id}-{filename}", 0, hashlib.sha256(data).hexdigest())
     folder = settings.upload_dir / str(device_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{manual_id}.pdf"

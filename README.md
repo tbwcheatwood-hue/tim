@@ -1,6 +1,6 @@
 # Telemetry and Interface Module (T.I.M.)
 
-T.I.M. is a local shop-floor copilot. It keeps a device library, reads service manuals, checks torque and clearance specs, watches OBD-II, and drives an exploded 3D lab from the same screen. The icon is the amber check-engine lamp.
+T.I.M. is a local shop-floor copilot. It keeps a device library, shows the real exploded-view drawings from your own PDF manuals, checks torque and clearance specs, and watches OBD-II. The icon is the amber check-engine lamp.
 
 <p>
   <img src="docs/images/icon.png" alt="Amber check-engine lamp on a charcoal lens, the T.I.M. icon" width="160">
@@ -32,7 +32,7 @@ That creates **T.I.M.** on the Desktop and in the Start Menu. The icon is the ch
 
 T.I.M. keeps its database, manuals, uploads and log in `%LOCALAPPDATA%\TIM\data`. A moved or deleted checkout does not lose them. The first Windows install copies an older `data/` folder out of the checkout once.
 
-To update later, run `powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1`. It closes T.I.M., pulls the latest GitHub changes, and reinstalls the app in one step. `-CheckOnly` shows the plan and changes nothing. It copies the data folder to `%LOCALAPPDATA%\TIM\backups` first, writes `update.log`, closes T.I.M. with a window close, and starts T.I.M. again afterwards. If the install or the start check fails, it puts the old commit and the data copy back.
+To update later, run `powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1`. It closes T.I.M., pulls the latest GitHub changes, and reinstalls the app in one step. `-CheckOnly` shows the plan and changes nothing. It copies the data folder to `%LOCALAPPDATA%\TIM\backups` first, writes `update.log`, closes T.I.M. with a window close, and starts T.I.M. again afterwards. Each backup holds a full copy of the data, so it keeps only the newest three; `-KeepBackups 2` changes that number. The virtualenv `pythonw.exe` is a launcher with no window, so the close message goes to the window it starts, and the launcher exits with it. If the install or the start check fails, it puts the old commit and the data copy back.
 
 A copy with Python inside, for a machine with no Python and no git, builds with `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1`. It writes `dist\TIM\T.I.M..exe` and a zip of the bundle. `packaging\TIM.iss` makes an Inno Setup installer when Inno Setup 6 is present.
 
@@ -48,37 +48,41 @@ scripts/install_local.sh
 
 ### Device library
 
-The library is the front door. Load the driveway demo, open a device, or create a vehicle, a brake corner, or a home mechanical system.
+The library is the front door. Load the sample vehicle, open a device, or create a vehicle, a brake corner, or a home mechanical system. Each device opens on two tabs: **Parts & Diagrams** and **Diagnostics**.
 
-![Device library with the 1998 Honda CR-V B20B card and the new-device form](docs/images/library.jpg)
+### Parts & Diagrams
 
-### Shop-floor HUD
+The left column lists the manuals and the saved diagrams. The centre is the diagram viewer. The right column shows the source details and the legend.
 
-`T.I.M. HUD` fills the screen with the 3D lab, live gauges, and the voice rail. The driveway demo starts in `vacuum_leak_p0171`: the engine is exploded to 55%, P0171 is lit, and the short-term and long-term fuel trims are called out on the parts that can cause a lean code.
+![Saved exploded-view figure with its crop, source details, and a linked legend entry](docs/images/parts-diagrams.png)
 
-![Exploded inline-4 with P0171 callouts, live gauges, and the voice rail](docs/images/hud.jpg)
+- **Add a manual** uploads a PDF. The file stays on this machine, and the pages are indexed locally.
+- **Suggest pages** uses captions and searchable text to offer candidate pages. You confirm the page.
+- **Save page as diagram** stores the whole page. **Mark crop** then **Save crop** stores one figure. Two figures on one page are two saved diagrams.
+- Zoom, pan, and **Fit** change only the view. **Open original page** opens the PDF page in the manual viewer.
+- A saved diagram keeps the figure title, the manual, the PDF page index, the printed page label when the page shows one, and the crop rectangle. The PDF is never changed.
+- Link a callout to a legend entry when the manual documents it. Leave the fields blank when it does not.
+- Scanned, image-only PDFs work: page selection and cropping do not need OCR.
+- If a source file goes missing, the manual shows **File missing** and **Relink file**. A replacement with a different page count is refused until you confirm it.
 
-The bottom row is the scan tool: RPM, coolant, short-term trim, long-term trim, the upstream O2 waveform, ignition timing, battery voltage, speed, calculated load, and the stored codes. **Snapshot & Diagnose** freezes the five-minute ring buffer and writes a ranked cause list. **Clear fault** returns the simulator to a healthy idle. The demo menu can inject any of the five driveway faults.
+### Diagnostics
 
-### A question, the manual, and the torque sequence
+The Diagnostics tab works with no manual loaded. It holds the adapter setup, connect and disconnect, the live readings, the fault codes, **Snapshot & Diagnose**, the saved results, and the voice controls.
 
-Typed commands and push-to-talk share one router. Asking for the cylinder-head bolt torque focuses the head, lights the numbered tightening order, opens the demo manual on page 42, and answers **63 Nm**.
+The status badge tells the truth: **Live**, **Disconnected**, **Stale**, or **Simulator**. Test mode is a labelled simulator. An adapter session never falls back to simulated data.
 
-![Torque-sequence markers, manual page 42, and the spoken 63 Nm answer](docs/images/manual.jpg)
+![Diagnostics tab in test mode: P0171, live readings, a ranked diagnosis, and Open in Manual](docs/images/diagnostics.png)
 
-The same snapshot still explains the active P0171: trims that are high at idle and fall under load point at unmetered air ahead of the MAF, with a vacuum test, a smoke test, and a multimeter check.
-
-![P0171 diagnosis beside the exploded engine and live trim gauges](docs/images/diagnosis.jpg)
+A snapshot freezes the five-minute ring buffer and writes a ranked cause list. **Open in Manual** appears only when a verified spec gives a page for the selected vehicle. Otherwise the button offers a manual search. Opening a figure or switching tabs does not stop polling, start a second adapter session, or discard the snapshot.
 
 ## What you can do
 
 - Keep vehicles, brake corners, and home mechanical systems in one library, each with a profile, manuals, verified specs, and a maintenance log.
-- Read a PDF manual in the dock. Pages are extracted on the machine and searched with a local lexical and hashed-embedding index. No document is uploaded anywhere.
-- Bind a 3D mesh to a manual page, a spec, a part number, and the DTCs that should light it. Click a part for the card. Double-click to isolate it.
-- Watch a live OBD-II stream, or the driveway simulator when no adapter is plugged in. Samples land in a five-minute ring (about 8 Hz, 2400 samples).
-- Freeze that ring into a snapshot: codes, the built-in DTC dictionary, the vehicle profile, and the matching manual chunks. The result is stored and drawn on the lab.
-- Explode, reassemble, x-ray, blueprint, isolate, and show a torque sequence on three procedural assemblies: an inline-4, a brake corner, and a utility mechanical bay. A GLB or glTF dropped on the lab is stored for that device.
-- Talk or type. Shop-floor commands are routed on the machine in well under 100 ms. Technical questions then use the spec table, the manual, and the latest sample.
+- Read a PDF manual in the viewer. Pages are extracted on the machine and searched with a local lexical and hashed-embedding index. No document is uploaded anywhere.
+- Save the exploded figures you use, with a crop, a title, and the source page. Link callouts to documented legend entries.
+- Watch a live OBD-II stream, or the labelled test mode when no adapter is plugged in. Samples land in a five-minute ring (about 8 Hz, 2400 samples).
+- Freeze that ring into a snapshot: codes, the built-in DTC dictionary, the vehicle profile, and the matching manual chunks. The result is stored and listed under Saved results.
+- Talk or type. Manual and diagnostic commands are routed on the machine in well under 100 ms. Technical questions then use the spec table, the manual, and the latest sample.
 
 ## Driveway faults
 
@@ -90,7 +94,7 @@ The same snapshot still explains the active P0171: trims that are high at idle a
 | `overheating_thermostat_p0128` | Coolant climbs past 108 °C with load, code P0128. The demo treats that as a stuck-closed thermostat |
 | `lazy_o2_sensor_p0133` | A slow upstream oxygen sensor and P0133 |
 
-Select one in the HUD and press **Run demo**, or say “inject a vacuum leak”.
+Select one in **Diagnostics > Test mode** and press **Start test mode**, or say “inject a vacuum leak”.
 
 The seeded CR-V manual is 48 pages. Verified specs include cylinder head bolts at 63 Nm (first step 29 Nm, page 42), intake-manifold nuts at 22 Nm, spark plugs at 18 Nm with a 1.0 mm gap, oil capacity 4.0 L, and lug nuts at 108 Nm.
 
@@ -100,18 +104,12 @@ These resolve locally, before any language model:
 
 | Say or type | Result |
 | --- | --- |
-| explode the engine to 60% | Explode factor 0.60 |
-| reassemble / button up | Collapse the assembly |
-| x-ray / wireframe / solid view | Cutaway, blueprint, or solid |
-| isolate the alternator | Solo that mesh |
-| focus the iacv | Frame the idle-air valve |
-| torque sequence | Numbered head-bolt order |
 | pull codes | Read the current DTCs |
 | snapshot / diagnose | Freeze the ring and diagnose |
 | inject a vacuum leak | `vacuum_leak_p0171` |
 | clear fault | Healthy idle, codes cleared |
-| open page 42 / next page / close the manual | Drive the PDF dock |
-| what's the torque spec on the cylinder head bolts? | 63 Nm, page 42, head isolated |
+| open page 42 / next page / close the manual | Drive the manual viewer |
+| what's the torque spec on the cylinder head bolts? | 63 Nm, page 42 |
 
 Push-to-talk is the lavender button or the Space key. A host microphone and openWakeWord are used when those libraries are installed. Without them, typed commands and the button still work. Speech playback is a 48 kHz stereo WAV with a half-second of silence in front, so the start of the sentence is not clipped. Piper, Kokoro, and espeak-ng are preferred, in that order; a small built-in synth covers the case where none of them are installed.
 
@@ -154,7 +152,7 @@ Redraw the check-engine icon (512 and 192, used by the page, the PWA, and the la
 .venv/bin/python scripts/smoke_test.py
 ```
 
-The suite covers the ring buffer and PID decode, all five driveway scenarios, the P0171 snapshot, hotspot and manual binding, the voice router and the WAV lead-in, the head-bolt spec answer, and the garage WebSocket (telemetry tick, code alert, explode, and manual sync). Tests point the language-model URLs at a closed port, so they never call a live model and never download one.
+The suite covers the ring buffer and PID decode, all five test-mode scenarios, the P0171 snapshot, saved figures and crops, manual relink, vehicle isolation, the voice router and the WAV lead-in, the head-bolt spec answer, and the garage WebSocket (telemetry tick, code alert, and manual sync). It also checks that the old HUD links redirect and that the 3D assets are gone. Tests point the language-model URLs at a closed port, so they never call a live model and never download one.
 
 ## Project layout
 

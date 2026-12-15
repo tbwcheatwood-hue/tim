@@ -1,0 +1,519 @@
+/**
+ * Telemetry and Interface Module (T.I.M.) — Parts & Diagrams workspace.
+ *
+ * Manifests and PDFs stay on this machine. A saved figure is a page reference
+ * plus a crop rectangle and optional legend links. The PDF is never changed.
+ */
+import { DiagramViewer } from "/static/js/diagram-viewer.js";
+
+const body = document.body;
+const deviceId = body.dataset.deviceId;
+
+const manualList = document.getElementById("manual-list");
+const manualForm = document.getElementById("manual-upload");
+const manualFile = document.getElementById("manual-file");
+const manualNote = document.getElementById("manual-note");
+const figureList = document.getElementById("figure-list");
+const figureEmpty = document.getElementById("figure-empty");
+const viewerTitle = document.getElementById("viewer-title");
+const viewerEmpty = document.getElementById("viewer-empty");
+const viewerHint = document.getElementById("viewer-hint");
+const pageLabel = document.getElementById("page-label");
+const pageJump = document.getElementById("page-jump");
+const pageSearch = document.getElementById("page-search");
+const suggestions = document.getElementById("page-suggestions");
+const saveNote = document.getElementById("save-note");
+const openPage = document.getElementById("open-page");
+const detail = document.getElementById("figure-detail");
+const detailTitle = document.getElementById("detail-title");
+const legendList = document.getElementById("legend-list");
+const legendForm = document.getElementById("legend-form");
+
+const viewer = new DiagramViewer({
+  stage: document.getElementById("diagram-stage"),
+  wrap: document.getElementById("diagram-wrap"),
+  canvas: document.getElementById("diagram-canvas"),
+  cropBox: document.getElementById("crop-box"),
+  onChange: () => updatePageBar(),
+  onCrop: (crop) => {
+    pendingCrop = crop;
+    saveNote.textContent = "Crop marked. Press Save crop.";
+  },
+});
+
+let manuals = [];
+let figures = [];
+let activeFigure = null;
+let activeManualId = null;
+let pendingCrop = null;
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.detail || response.statusText || "Request failed");
+  }
+  return response.json();
+}
+
+function note(text, className = "muted", tag = "li") {
+  const item = document.createElement(tag);
+  item.className = className;
+  item.textContent = text;
+  return item;
+}
+
+function fileUrl(manualId) {
+  return `/api/manuals/${manualId}/file`;
+}
+
+function manualById(manualId) {
+  return manuals.find((manual) => manual.id === Number(manualId)) || null;
+}
+
+function updatePageBar() {
+  const total = viewer.pageCount;
+  pageLabel.textContent = total ? `Page ${viewer.pageIndex + 1} / ${total}` : "Page –";
+  pageJump.value = String(viewer.pageIndex + 1);
+  const manual = manualById(activeManualId);
+  if (manual) {
+    openPage.href = `/viewer/${deviceId}?manual_id=${manual.id}&page=${viewer.pageIndex + 1}`;
+    openPage.classList.remove("disabled");
+  } else {
+    openPage.href = "#";
+    openPage.classList.add("disabled");
+  }
+  viewerEmpty.hidden = Boolean(viewer.page);
+  viewerHint.hidden = !viewer.page;
+}
+
+function renderManuals() {
+  manualList.innerHTML = "";
+  if (!manuals.length) {
+    manualList.append(note("Add a manual when none is attached."));
+  }
+  manuals.forEach((manual) => {
+    const item = document.createElement("li");
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "linkish";
+    pick.textContent = `${manual.filename} (${manual.page_count} pages)`;
+    pick.addEventListener("click", () => selectManual(manual.id));
+    item.append(pick);
+    if (manual.file_missing) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.dataset.tone = "bad";
+      badge.textContent = "File missing";
+      const relink = document.createElement("button");
+      relink.type = "button";
+      relink.className = "tactile";
+      relink.textContent = "Relink file";
+      relink.addEventListener("click", () => relinkManual(manual));
+      item.append(badge, relink);
+    }
+    manualList.append(item);
+  });
+}
+
+function renderFigures() {
+  figureList.innerHTML = "";
+  figureEmpty.hidden = figures.length > 0;
+  figures.forEach((figure) => {
+    const item = document.createElement("li");
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "linkish";
+    pick.textContent = figure.title;
+    pick.addEventListener("click", () => selectFigure(figure));
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    meta.textContent = ` page ${figure.page_index + 1}${figure.printed_page ? ` (printed ${figure.printed_page})` : ""}`;
+    item.append(pick, meta);
+    if (figure.manual_missing) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.dataset.tone = "bad";
+      badge.textContent = "Source missing";
+      item.append(badge);
+    }
+    figureList.append(item);
+  });
+}
+
+function renderDetail() {
+  detail.innerHTML = "";
+  legendList.innerHTML = "";
+  if (!activeFigure) {
+    detailTitle.textContent = "Source";
+    detail.append(note("Select a diagram when none is saved.", "muted", "p"));
+    return;
+  }
+  detailTitle.textContent = "Source";
+  const titleLabel = document.createElement("label");
+  titleLabel.textContent = "Figure title";
+  const titleInput = document.createElement("input");
+  titleInput.value = activeFigure.title;
+  titleLabel.append(titleInput);
+  const printedLabel = document.createElement("label");
+  printedLabel.textContent = "Printed page label";
+  const printedInput = document.createElement("input");
+  printedInput.value = activeFigure.printed_page || "";
+  printedInput.placeholder = "e.g. 6-12";
+  printedLabel.append(printedInput);
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "tactile";
+  save.textContent = "Save details";
+  save.addEventListener("click", async () => {
+    try {
+      activeFigure = await api(`/api/figures/${activeFigure.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: titleInput.value, printed_page: printedInput.value }),
+      });
+      await refresh();
+      selectFigure(activeFigure);
+      saveNote.textContent = "Details saved.";
+    } catch (error) {
+      saveNote.textContent = error.message;
+    }
+  });
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "tactile";
+  remove.textContent = "Delete diagram";
+  remove.addEventListener("click", async () => {
+    if (!confirm(`Delete the saved diagram "${activeFigure.title}"? The PDF stays as it is.`)) return;
+    try {
+      await api(`/api/figures/${activeFigure.id}`, { method: "DELETE" });
+      activeFigure = null;
+      await refresh();
+      renderDetail();
+      saveNote.textContent = "Diagram deleted.";
+    } catch (error) {
+      saveNote.textContent = error.message;
+    }
+  });
+  const facts = document.createElement("p");
+  facts.className = "muted small";
+  const manual = manualById(activeFigure.manual_id);
+  facts.textContent = [
+    manual ? manual.filename : "Manual missing",
+    `PDF page ${activeFigure.page_index + 1}`,
+    activeFigure.printed_page ? `printed ${activeFigure.printed_page}` : "no printed label",
+    `crop ${Math.round(activeFigure.crop.x * 100)}%, ${Math.round(activeFigure.crop.y * 100)}%, ${Math.round(activeFigure.crop.w * 100)}% × ${Math.round(activeFigure.crop.h * 100)}%`,
+  ].join(" · ");
+  detail.append(titleLabel, printedLabel, save, facts, remove);
+
+  if (!activeFigure.legend.length) {
+    legendList.append(note("No callout is linked yet. Link only what the manual documents."));
+  }
+  activeFigure.legend.forEach((entry, index) => {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = `${entry.label || "(no label)"} → ${entry.entry || "(blank)"}${entry.part_number ? ` · ${entry.part_number}` : ""}`;
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "tactile";
+    drop.textContent = "Remove";
+    drop.addEventListener("click", async () => {
+      const legend = activeFigure.legend.filter((_, position) => position !== index);
+      try {
+        activeFigure = await api(`/api/figures/${activeFigure.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ legend }),
+        });
+        renderDetail();
+      } catch (error) {
+        saveNote.textContent = error.message;
+      }
+    });
+    item.append(text, drop);
+    legendList.append(item);
+  });
+}
+
+async function refresh() {
+  const payload = await api(`/api/devices/${deviceId}`);
+  manuals = payload.manuals || [];
+  figures = payload.figures || [];
+  renderManuals();
+  renderFigures();
+  if (!manuals.length) {
+    manualNote.textContent = "Add a manual when none is attached.";
+  }
+}
+
+async function goToPage(index) {
+  pendingCrop = null;
+  saveNote.textContent = "";
+  await viewer.setPage(index);
+}
+
+async function selectManual(manualId) {
+  const manual = manualById(manualId);
+  if (!manual) return;
+  activeManualId = manual.id;
+  activeFigure = null;
+  pendingCrop = null;
+  viewerTitle.textContent = manual.filename;
+  renderDetail();
+  if (manual.file_missing) {
+    viewer.clear();
+    viewerEmpty.hidden = false;
+    viewerEmpty.textContent = "The PDF for this manual is missing. Relink the file to open it again.";
+    return;
+  }
+  try {
+    await viewer.open(fileUrl(manual.id), 0);
+    viewerEmpty.textContent = "Add a manual to start. Then pick a page and save the figure you use.";
+  } catch (error) {
+    viewerEmpty.hidden = false;
+    viewerEmpty.textContent = `This PDF could not be opened: ${error.message}`;
+  }
+}
+
+async function selectFigure(figure) {
+  activeFigure = figure;
+  activeManualId = figure.manual_id;
+  pendingCrop = null;
+  viewerTitle.textContent = figure.title;
+  renderDetail();
+  const manual = manualById(figure.manual_id);
+  if (!manual || manual.file_missing) {
+    viewer.clear();
+    viewerEmpty.hidden = false;
+    viewerEmpty.textContent = "The source PDF is missing. Relink it to open this diagram again.";
+    return;
+  }
+  try {
+    await viewer.open(fileUrl(manual.id), figure.page_index);
+    await viewer.zoomToCrop(figure.crop);
+  } catch (error) {
+    viewer.clear();
+    viewerEmpty.hidden = false;
+    viewerEmpty.textContent = `This PDF could not be opened: ${error.message}`;
+  }
+}
+
+async function saveFigure({ crop, title }) {
+  const manual = manualById(activeManualId);
+  if (!manual) {
+    saveNote.textContent = "Pick a manual first.";
+    return;
+  }
+  const printed = await viewer.suggestPrintedPage();
+  try {
+    const figure = await api(`/api/devices/${deviceId}/figures`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        manual_id: manual.id,
+        title,
+        page_index: viewer.pageIndex,
+        printed_page: printed || null,
+        crop,
+      }),
+    });
+    await refresh();
+    await selectFigure(figure);
+    saveNote.textContent = `Saved "${figure.title}".`;
+  } catch (error) {
+    saveNote.textContent = error.message;
+  }
+}
+
+async function relinkManual(manual) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/pdf,.pdf";
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const result = await api(`/api/manuals/${manual.id}/relink`, { method: "POST", body: form });
+      await refresh();
+      manualNote.textContent = result.verified
+        ? `Relinked ${result.manual.filename}. Page count matches.`
+        : `Relinked ${result.manual.filename}. Page count changed to ${result.page_count}.`;
+      if (result.adjusted_figures) {
+        manualNote.textContent += ` ${result.adjusted_figures} saved diagram(s) moved to the last page.`;
+      }
+    } catch (error) {
+      if (/Confirm to replace it anyway/.test(error.message) && confirm(error.message)) {
+        const retry = new FormData();
+        retry.append("file", file);
+        try {
+          const result = await api(`/api/manuals/${manual.id}/relink?confirm_page_count=true`, { method: "POST", body: retry });
+          await refresh();
+          manualNote.textContent = `Relinked ${result.manual.filename}. Page count is now ${result.page_count}.`;
+          if (result.adjusted_figures) {
+            manualNote.textContent += ` ${result.adjusted_figures} saved diagram(s) moved to the last page.`;
+          }
+        } catch (second) {
+          manualNote.textContent = second.message;
+        }
+        return;
+      }
+      manualNote.textContent = error.message;
+    }
+  });
+  input.click();
+}
+
+async function suggestPages() {
+  const query = pageSearch.value.trim();
+  suggestions.innerHTML = "";
+  const params = new URLSearchParams({ q: query });
+  if (activeManualId) params.set("manual_id", String(activeManualId));
+  try {
+    const data = await api(`/api/devices/${deviceId}/pages/suggest?${params.toString()}`);
+    if (!data.suggestions.length) {
+      suggestions.append(note("No page matched. Pick the page by hand."));
+      return;
+    }
+    data.suggestions.forEach((item) => {
+      const entry = document.createElement("li");
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "linkish";
+      pick.textContent = `Page ${item.page_num} · ${item.reason}`;
+      pick.addEventListener("click", async () => {
+        activeManualId = item.manual_id;
+        pendingCrop = null;
+        await viewer.open(fileUrl(item.manual_id), item.page_index);
+        viewerTitle.textContent = manualById(item.manual_id)?.filename || "Manual";
+      });
+      const snippet = document.createElement("span");
+      snippet.className = "muted small";
+      snippet.textContent = ` ${item.snippet}`;
+      entry.append(pick, snippet);
+      suggestions.append(entry);
+    });
+  } catch (error) {
+    suggestions.append(note(error.message));
+  }
+}
+
+manualForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = manualFile.files && manualFile.files[0];
+  if (!file) {
+    manualNote.textContent = "Choose a PDF first.";
+    return;
+  }
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    const manual = await api(`/api/devices/${deviceId}/manuals`, { method: "POST", body: form });
+    manualForm.reset();
+    await refresh();
+    manualNote.textContent = `Added ${manual.filename}.`;
+    await selectManual(manual.id);
+  } catch (error) {
+    manualNote.textContent = error.message;
+  }
+});
+
+document.getElementById("zoom-in").addEventListener("click", () => viewer.zoomBy(1.25));
+document.getElementById("zoom-out").addEventListener("click", () => viewer.zoomBy(0.8));
+document.getElementById("fit-view").addEventListener("click", () => viewer.fit());
+document.getElementById("crop-start").addEventListener("click", () => {
+  viewer.startCrop();
+  saveNote.textContent = "Drag on the page to mark the crop.";
+});
+document.getElementById("page-prev").addEventListener("click", () => goToPage(viewer.pageIndex - 1));
+document.getElementById("page-next").addEventListener("click", () => goToPage(viewer.pageIndex + 1));
+pageJump.addEventListener("change", () => goToPage(Number(pageJump.value) - 1));
+pageSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    suggestPages();
+  }
+});
+document.getElementById("page-search-btn").addEventListener("click", suggestPages);
+document.getElementById("save-page").addEventListener("click", async () => {
+  if (!viewer.page) {
+    saveNote.textContent = "Open a page first.";
+    return;
+  }
+  const manual = manualById(activeManualId);
+  const fallback = `${manual ? manual.filename : "Manual"} page ${viewer.pageIndex + 1}`;
+  const title = prompt("Figure title", activeFigure ? activeFigure.title : fallback);
+  if (title === null) return;
+  await saveFigure({ crop: { x: 0, y: 0, w: 1, h: 1 }, title: title.trim() || fallback });
+});
+document.getElementById("save-crop").addEventListener("click", async () => {
+  if (!viewer.page) {
+    saveNote.textContent = "Open a page first.";
+    return;
+  }
+  if (!pendingCrop) {
+    saveNote.textContent = "Mark a crop first: hold Shift and drag on the page.";
+    return;
+  }
+  const title = prompt("Figure title", `Figure on page ${viewer.pageIndex + 1}`);
+  if (title === null) return;
+  await saveFigure({ crop: pendingCrop, title: title.trim() || `Figure on page ${viewer.pageIndex + 1}` });
+});
+
+legendForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeFigure) {
+    saveNote.textContent = "Select a saved diagram first.";
+    return;
+  }
+  const form = event.target;
+  const entry = {
+    label: form.elements.label.value.trim(),
+    entry: form.elements.entry.value.trim(),
+    part_number: form.elements.part_number.value.trim(),
+  };
+  if (!entry.label && !entry.entry && !entry.part_number) return;
+  try {
+    activeFigure = await api(`/api/figures/${activeFigure.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ legend: [...activeFigure.legend, entry] }),
+    });
+    form.reset();
+    renderDetail();
+  } catch (error) {
+    saveNote.textContent = error.message;
+  }
+});
+
+window.addEventListener("tim:tab", (event) => {
+  if (event.detail.tab === "parts" && viewer.page) viewer.render();
+});
+
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  const panel = document.getElementById("tab-parts");
+  if (!viewer.page || (panel && panel.hidden)) return;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => viewer.render(), 180);
+});
+
+window.timOpenManualPage = async (page) => {
+  if (typeof window.timSelectTab === "function") window.timSelectTab("parts");
+  if (!activeManualId && manuals.length) activeManualId = manuals[0].id;
+  if (!activeManualId) return;
+  await viewer.open(fileUrl(activeManualId), Number(page) - 1);
+  viewerTitle.textContent = manualById(activeManualId)?.filename || "Manual";
+};
+
+window.timSearchManual = (query) => {
+  if (typeof window.timSelectTab === "function") window.timSelectTab("parts");
+  pageSearch.value = query || "";
+  suggestPages();
+};
+
+refresh().catch((error) => {
+  manualNote.textContent = error.message;
+});
+updatePageBar();

@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
+from pypdf import PdfReader
 
 from app import db
 from app.config import settings
 from app.services import runtime
-from app.services.diagnostic_service import scene_for_dtcs
 from app.services.dtc_dictionary import get_dtc, list_dtcs
 from app.services.extensions.obd import manager
 from app.services.extensions.obd_simulator import SCENARIOS
@@ -28,11 +30,9 @@ from app.services.extensions.voice import (
 )
 from app.services.features import probe
 from app.services.garage_bus import bus
-from app.services.manual_service import ingest_pdf, manual_path
+from app.services.manual_service import extract_pages, ingest_pdf, manual_path
 from app.services.orchestrator import take_snapshot
-from app.services.query_service import search
-from app.services.spec_service import specs_for_mesh
-from app.services.vehicle import resolve_hotspot
+from app.services.query_service import index_pages, search
 
 templates = Jinja2Templates(directory=str(settings.template_dir))
 
@@ -89,15 +89,23 @@ class MaintenanceIn(BaseModel):
     mesh_name: str | None = None
 
 
-class HotspotIn(BaseModel):
-    model_id: str | None = None
-    display_name: str | None = None
-    subsystem: str | None = None
-    spec_query: str | None = None
-    manual_page: int | None = None
-    part_number: str | None = None
-    service_interval: str | None = None
-    dtc_codes: list[str] = Field(default_factory=list)
+class FigureIn(BaseModel):
+    manual_id: int
+    title: str = "Diagram"
+    page_index: int = 0
+    printed_page: str | None = None
+    crop: dict = Field(default_factory=dict)
+    legend: list[dict] = Field(default_factory=list)
+    notes: str = ""
+
+
+class FigurePatch(BaseModel):
+    title: str | None = None
+    page_index: int | None = None
+    printed_page: str | None = None
+    crop: dict | None = None
+    legend: list[dict] | None = None
+    notes: str | None = None
 
 
 class TelemetryStart(BaseModel):
@@ -141,23 +149,22 @@ def _device_or_404(device_id: int) -> dict:
     return device
 
 
-def _part_payload(device_id: int, mesh_name: str, model_id: str) -> dict:
-    hotspot, resolved_from = resolve_hotspot(device_id, model_id, mesh_name)
-    spec_query = (hotspot or {}).get("spec_query")
-    specs = specs_for_mesh(device_id, mesh_name, spec_query)
-    chunks = search(device_id, spec_query or mesh_name.replace("_", " "), limit=3)
-    maintenance = db.list_maintenance(device_id, (hotspot or {}).get("mesh_name"))
-    definitions = [get_dtc(code) for code in (hotspot or {}).get("dtc_codes") or []]
-    return {
-        "mesh_name": mesh_name,
-        "model_id": model_id,
-        "hotspot": hotspot,
-        "resolved_from": resolved_from,
-        "specs": specs,
-        "chunks": chunks,
-        "maintenance": maintenance,
-        "dtc_definitions": definitions,
-    }
+def _manual_payload(manual: dict) -> dict:
+    payload = dict(manual)
+    payload["file_missing"] = not manual_path(manual).exists()
+    return payload
+
+
+def _manuals_payload(device_id: int) -> list[dict]:
+    return [_manual_payload(manual) for manual in db.list_manuals(device_id)]
+
+
+def _figure_payload(figure: dict) -> dict:
+    manual = db.get_manual(figure["manual_id"])
+    payload = dict(figure)
+    payload["manual_filename"] = manual["filename"] if manual else None
+    payload["manual_missing"] = bool(manual) and not manual_path(manual).exists()
+    return payload
 
 
 @app.get("/")
@@ -170,22 +177,32 @@ def home(request: Request):
 
 
 @app.get("/devices/{device_id}")
-def device_page(request: Request, device_id: int, hud: int = 0):
+def device_page(request: Request, device_id: int, hud: int = 0, tab: str = "parts"):
     device = _device_or_404(device_id)
+    if hud:
+        # The old shop-floor HUD link now opens Parts & Diagrams.
+        return RedirectResponse(url=f"/devices/{device_id}", status_code=307)
     return templates.TemplateResponse(
         request,
         "device.html",
         {
             "device": device,
             "vehicle": db.get_vehicle(device_id),
-            "manuals": db.list_manuals(device_id),
+            "manuals": _manuals_payload(device_id),
+            "figures": [_figure_payload(figure) for figure in db.list_figures(device_id)],
             "specs": db.list_specs(device_id),
             "app_name": settings.app_name,
             "app_short": settings.app_short,
-            "hud": bool(hud),
+            "tab": "diagnostics" if tab == "diagnostics" else "parts",
             "scenarios": SCENARIOS,
         },
     )
+
+
+@app.get("/devices/{device_id}/hud")
+def legacy_hud(device_id: int):
+    _device_or_404(device_id)
+    return RedirectResponse(url=f"/devices/{device_id}", status_code=307)
 
 
 @app.get("/viewer/{device_id}")
@@ -248,9 +265,7 @@ def all_dtc():
 
 @app.get("/api/dtc/{code}")
 def one_dtc(code: str):
-    info = get_dtc(code)
-    info["scene_command"] = scene_for_dtcs([info["code"]], {})
-    return info
+    return get_dtc(code)
 
 
 @app.get("/api/telemetry/scenarios")
@@ -281,9 +296,9 @@ def api_device(device_id: int):
     return {
         "device": device,
         "vehicle": db.get_vehicle(device_id),
-        "manuals": db.list_manuals(device_id),
+        "manuals": _manuals_payload(device_id),
         "specs": db.list_specs(device_id),
-        "hotspots": db.list_hotspots(device_id),
+        "figures": [_figure_payload(figure) for figure in db.list_figures(device_id)],
         "telemetry": manager.get(device_id).state() if manager.get(device_id) else {"running": False, "scenarios": SCENARIOS},
     }
 
@@ -316,7 +331,7 @@ def api_put_vehicle(device_id: int, body: VehicleIn):
 @app.get("/api/devices/{device_id}/manuals")
 def api_manuals(device_id: int):
     _device_or_404(device_id)
-    return db.list_manuals(device_id)
+    return _manuals_payload(device_id)
 
 
 @app.post("/api/devices/{device_id}/manuals")
@@ -383,47 +398,197 @@ def api_maintenance(device_id: int, body: MaintenanceIn):
     return db.add_maintenance(device_id, body.note, body.mesh_name)
 
 
-@app.get("/api/devices/{device_id}/parts")
-def api_parts(device_id: int, model_id: str | None = None):
+@app.get("/api/devices/{device_id}/figures")
+def api_figures(device_id: int):
     _device_or_404(device_id)
-    return db.list_hotspots(device_id, model_id)
+    return [_figure_payload(figure) for figure in db.list_figures(device_id)]
 
 
-@app.get("/api/devices/{device_id}/parts/{mesh_name}")
-def api_part(device_id: int, mesh_name: str, model_id: str | None = None):
-    device = _device_or_404(device_id)
-    model = model_id or device["model3d_id"]
-    return _part_payload(device_id, mesh_name, model)
+@app.post("/api/devices/{device_id}/figures")
+def api_add_figure(device_id: int, body: FigureIn):
+    _device_or_404(device_id)
+    manual = db.get_manual(body.manual_id)
+    if not manual or manual["device_id"] != device_id:
+        raise HTTPException(status_code=400, detail="That manual does not belong to this device")
+    if manual["page_count"] and not 0 <= body.page_index < manual["page_count"]:
+        raise HTTPException(status_code=400, detail="That page is outside the manual")
+    figure = db.add_figure(
+        device_id,
+        manual["id"],
+        body.title,
+        body.page_index,
+        body.printed_page,
+        body.crop,
+        body.legend,
+        body.notes,
+    )
+    return _figure_payload(figure)
 
 
-@app.put("/api/devices/{device_id}/parts/{mesh_name}")
-def api_put_part(device_id: int, mesh_name: str, body: HotspotIn):
-    device = _device_or_404(device_id)
-    model = body.model_id or device["model3d_id"]
-    saved = db.upsert_hotspot(device_id, model, mesh_name, body.model_dump())
-    return _part_payload(device_id, mesh_name, model) | {"hotspot": saved}
+@app.get("/api/figures/{figure_id}")
+def api_figure(figure_id: int):
+    figure = db.get_figure(figure_id)
+    if not figure:
+        raise HTTPException(status_code=404, detail="Figure not found")
+    return _figure_payload(figure)
 
 
-@app.delete("/api/devices/{device_id}/parts/{mesh_name}")
-def api_delete_part(device_id: int, mesh_name: str, model_id: str | None = None):
-    device = _device_or_404(device_id)
-    model = model_id or device["model3d_id"]
-    db.delete_hotspot(device_id, model, mesh_name)
+@app.patch("/api/figures/{figure_id}")
+def api_patch_figure(figure_id: int, body: FigurePatch):
+    figure = db.get_figure(figure_id)
+    if not figure:
+        raise HTTPException(status_code=404, detail="Figure not found")
+    fields = body.model_dump(exclude_none=True)
+    if "page_index" in fields:
+        manual = db.get_manual(figure["manual_id"])
+        if manual and manual["page_count"] and not 0 <= int(fields["page_index"]) < manual["page_count"]:
+            raise HTTPException(status_code=400, detail="That page is outside the manual")
+    return _figure_payload(db.update_figure(figure_id, fields))
+
+
+@app.delete("/api/figures/{figure_id}")
+def api_delete_figure(figure_id: int):
+    if not db.get_figure(figure_id):
+        raise HTTPException(status_code=404, detail="Figure not found")
+    db.delete_figure(figure_id)
     return {"ok": True}
 
 
-@app.post("/api/devices/{device_id}/models3d")
-async def api_upload_model(device_id: int, file: UploadFile = File(...)):
+CAPTION_WORDS = ("exploded", "figure", "diagram", "illustration", "assembly", "view")
+
+
+@app.get("/api/devices/{device_id}/pages/suggest")
+def api_suggest_pages(device_id: int, q: str = "", manual_id: int | None = None, limit: int = 8):
+    """Candidate pages from captions and searchable text. The user confirms the page."""
     _device_or_404(device_id)
-    name = Path(file.filename or "model.glb").name
-    if not name.lower().endswith((".glb", ".gltf")):
-        raise HTTPException(status_code=400, detail="Upload a .glb or .gltf assembly")
-    folder = settings.model_dir / str(device_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / name
-    target.write_bytes(await file.read())
-    db.update_device(device_id, {"custom_model": name, "model3d_id": "custom"})
-    return {"model_id": "custom", "filename": name, "url": f"/api/devices/{device_id}/models3d/{name}"}
+    query = (q or "").strip() or "exploded view figure diagram"
+    suggestions: list[dict] = []
+    seen: set[tuple[int, int]] = set()
+    for item in search(device_id, query, limit=max(12, limit * 4)):
+        if manual_id and item["manual_id"] != manual_id:
+            continue
+        key = (item["manual_id"], item["page_num"])
+        if key in seen:
+            continue
+        seen.add(key)
+        text = " ".join((item["text"] or "").split())
+        caption = any(word in text.lower() for word in CAPTION_WORDS)
+        suggestions.append(
+            {
+                "manual_id": item["manual_id"],
+                "page_index": max(0, item["page_num"] - 1),
+                "page_num": item["page_num"],
+                "snippet": text[:220],
+                "score": item["score"],
+                "reason": "Caption or figure text" if caption else "Text match",
+            }
+        )
+        if len(suggestions) >= limit:
+            break
+    return {"query": query, "suggestions": suggestions}
+
+
+@app.get("/api/devices/{device_id}/legend")
+def api_legend(device_id: int, q: str = "", manual_id: int | None = None, limit: int = 12):
+    """Documented legend entries only. Nothing is invented for an undocumented callout."""
+    _device_or_404(device_id)
+    needle = (q or "").strip().lower()
+    entries: list[dict] = []
+    for spec in db.list_specs(device_id):
+        if manual_id and spec.get("manual_id") != manual_id:
+            continue
+        haystack = f"{spec['name']} {spec.get('part_number') or ''}".lower()
+        if needle and needle not in haystack:
+            continue
+        entries.append(
+            {
+                "label": spec["name"],
+                "entry": f"{spec['name']}: {spec['value']} {spec.get('unit') or ''}".strip(),
+                "part_number": spec.get("part_number") or "",
+                "page_index": (spec["source_page"] - 1) if spec.get("source_page") else None,
+                "source": "verified spec" if spec.get("verified") else "unverified spec",
+            }
+        )
+    if needle:
+        for item in search(device_id, needle, limit=limit):
+            if manual_id and item["manual_id"] != manual_id:
+                continue
+            line = " ".join((item["text"] or "").split())[:160]
+            entries.append(
+                {
+                    "label": line[:60],
+                    "entry": line,
+                    "part_number": "",
+                    "page_index": max(0, item["page_num"] - 1),
+                    "source": "manual text",
+                }
+            )
+    return {"entries": entries[:limit]}
+
+
+@app.get("/api/devices/{device_id}/manual-match")
+def api_manual_match(device_id: int, q: str = ""):
+    """A verified page link, or candidate pages when no verified match exists."""
+    _device_or_404(device_id)
+    needle = (q or "").strip().lower()
+    for spec in db.list_specs(device_id):
+        if not (spec.get("verified") and spec.get("source_page") and spec.get("manual_id")):
+            continue
+        name = spec["name"].lower()
+        if not needle or needle in name or name in needle or needle.replace("_", " ") in name:
+            manual = db.get_manual(spec["manual_id"])
+            if not manual or manual["device_id"] != device_id or not manual_path(manual).exists():
+                continue
+            return {
+                "match": {
+                    "manual_id": spec["manual_id"],
+                    "manual_filename": manual["filename"],
+                    "page_index": max(0, spec["source_page"] - 1),
+                    "label": spec["name"],
+                    "part_number": spec.get("part_number"),
+                },
+                "suggestions": [],
+            }
+    return {"match": None, "suggestions": search(device_id, q or "exploded view", limit=5)}
+
+
+@app.post("/api/manuals/{manual_id}/relink")
+async def api_relink_manual(manual_id: int, file: UploadFile = File(...), confirm_page_count: bool = False):
+    """Put a replacement PDF in place of a missing one, and check it first."""
+    manual = db.get_manual(manual_id)
+    if not manual:
+        raise HTTPException(status_code=404, detail="Manual not found")
+    data = await file.read()
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="The replacement must be a PDF file")
+    try:
+        count = len(PdfReader(BytesIO(data)).pages)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="The replacement PDF could not be read") from exc
+    if count != manual["page_count"] and not confirm_page_count:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"The replacement has {count} pages. This manual has {manual['page_count']}. "
+                "Confirm to replace it anyway."
+            ),
+        )
+    path = manual_path(manual)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    pages = extract_pages(path)
+    db.replace_pages(manual_id, pages)
+    db.update_manual_pages(manual_id, len(pages))
+    index_pages(manual["device_id"], manual_id, pages)
+    db.set_manual_file(manual_id, manual["stored_name"], len(pages), hashlib.sha256(data).hexdigest())
+    adjusted = db.clamp_figures(manual["device_id"], manual_id, len(pages))
+    return {
+        "manual": _manual_payload(db.get_manual(manual_id)),
+        "verified": len(pages) == manual["page_count"],
+        "page_count": len(pages),
+        "expected_page_count": manual["page_count"],
+        "adjusted_figures": adjusted,
+    }
 
 
 @app.get("/api/devices/{device_id}/models3d/{filename}")
