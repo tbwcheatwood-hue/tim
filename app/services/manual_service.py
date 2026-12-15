@@ -9,6 +9,7 @@ from pypdf import PdfReader
 
 from app import db
 from app.config import settings
+from app.services import query_service
 from app.services.query_service import index_pages
 from app.services.spec_service import extract_spec_candidates, store_candidates
 
@@ -38,6 +39,7 @@ def ingest_pdf(device_id: int, filename: str, data: bytes) -> dict:
     db.replace_pages(manual_id, pages)
     db.update_manual_pages(manual_id, len(pages))
     index_pages(device_id, manual_id, pages)
+    query_service.reset_caches()
     candidates = []
     for number, text in pages:
         for spec in extract_spec_candidates(text, number):
@@ -56,3 +58,9 @@ def _run_path_update(manual_id: int, stored_name: str) -> None:
 
 def manual_path(manual: dict) -> Path:
     return settings.upload_dir / str(manual["device_id"]) / manual["stored_name"]
+
+
+def find_pages(device_id: int, manual_id: int, query: str, limit: int = 5) -> list[dict]:
+    """Hybrid search restricted to one manual. Each hit has page, section, and snippet."""
+    hits = query_service.search(device_id, query, limit=max(limit * 3, limit))
+    return [item for item in hits if item.get("manual_id") == manual_id][:limit]
