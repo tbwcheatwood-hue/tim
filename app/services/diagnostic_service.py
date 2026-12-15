@@ -171,6 +171,23 @@ def analyze(samples: list[dict], dtcs: list[str]) -> list[dict]:
     return causes
 
 
+def extract_freeze_frames(samples: list[dict], dtcs: list[str]) -> dict:
+    """Readings captured when each code first appeared, falling back to the latest sample."""
+    frames: dict[str, dict] = {}
+    for sample in samples:
+        for code in sample.get("dtcs") or []:
+            if code not in frames:
+                frames[code] = {
+                    "pids": dict(sample.get("pids") or {}),
+                    "t": sample.get("captured_at"),
+                }
+    if samples:
+        last = samples[-1]
+        for code in dtcs:
+            frames.setdefault(code, {"pids": dict(last.get("pids") or {}), "t": last.get("captured_at")})
+    return frames
+
+
 def build_llm_prompt(device: dict, vehicle: dict | None, samples: list[dict], dtcs: list[str], chunks: list[dict], causes: list[dict]) -> str:
     latest = samples[-1]["pids"] if samples else {}
     definitions = []
@@ -185,11 +202,17 @@ def build_llm_prompt(device: dict, vehicle: dict | None, samples: list[dict], dt
         for c in causes
     )
     pid_line = ", ".join(f"{key}={value}" for key, value in latest.items())
+    frames = extract_freeze_frames(samples, dtcs)
+    freeze_text = "; ".join(
+        f"{code}: " + ", ".join(f"{key}={value}" for key, value in list(frame["pids"].items())[:10])
+        for code, frame in frames.items()
+    ) or "none"
     return (
         f"{SHOP_FLOOR_PROMPT}\n"
         f"Equipment: {profile_text(vehicle, device)}\n"
         f"Active DTCs: {', '.join(dtcs) or 'none'}\n"
         f"Definitions:\n" + ("\n".join(definitions) or "none") + "\n"
+        f"Freeze frame: {freeze_text}\n"
         f"Latest PIDs: {pid_line or 'none'}\n"
         f"Ring samples: {len(samples)}\n"
         f"Ranked causes already computed:\n{cause_text}\n"
@@ -257,4 +280,5 @@ def diagnose(
         "latest_pids": latest,
         "ring_sample_count": len(samples),
         "source_mode": source_mode,
+        "freeze_frames": extract_freeze_frames(samples, dtcs),
     }
