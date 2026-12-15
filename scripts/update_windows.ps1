@@ -6,17 +6,20 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -DiscardLocalChanges
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -Version v1.2.0
 #   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -NoRestart -NoBackup
+#   powershell -ExecutionPolicy Bypass -File scripts\update_windows.ps1 -KeepBackups 2
 #
 # -CheckOnly shows what would happen and changes nothing.
 # -DiscardLocalChanges throws away edits to tracked files before the pull.
 # -Version <tag> installs a named tag instead of the tip of the branch.
 # -NoRestart leaves T.I.M. closed after the update.
 # -NoBackup skips the copy of the data folder.
+# -KeepBackups <n> keeps only the newest n data backups (default 3).
 param(
     [switch]$CheckOnly,
     [switch]$DiscardLocalChanges,
     [switch]$NoRestart,
     [switch]$NoBackup,
+    [int]$KeepBackups = 3,
     [string]$Version = ""
 )
 
@@ -124,32 +127,64 @@ function Close-TimWindows([object[]]$Processes) {
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 '@
     }
-    $forced = 0
+    # .venv\Scripts\pythonw.exe is a small launcher. It starts the real
+    # pythonw.exe as its child, and only the child owns the window. The launcher
+    # has no window, so the close message cannot reach it. It does exit by
+    # itself as soon as its child exits, so we close the window first and then
+    # wait for both processes.
+    $windows = 0
     foreach ($item in $Processes) {
-        $closed = $false
-        $deadline = (Get-Date).AddSeconds(20)
-        while ((Get-Date) -lt $deadline) {
+        $proc = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
+        if (-not $proc) { continue }
+        if ($proc.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+        $null = [TimUpdate.Win]::PostMessage($proc.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+        $windows = $windows + 1
+    }
+    $left = $Processes.Count
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        $left = @($Processes | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }).Count
+        if ($left -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    $forced = @()
+    if ($left -gt 0) {
+        foreach ($item in $Processes) {
             $proc = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
-            if (-not $proc) { $closed = $true; break }
-            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
-                $null = [TimUpdate.Win]::PostMessage($proc.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-                break
-            }
-            Start-Sleep -Milliseconds 250
-        }
-        if (-not $closed) {
-            $exitDeadline = (Get-Date).AddSeconds(10)
-            while ((Get-Date) -lt $exitDeadline) {
-                if (-not (Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue)) { $closed = $true; break }
-                Start-Sleep -Milliseconds 250
-            }
-        }
-        if (-not $closed) {
-            $forced = $forced + 1
+            if (-not $proc) { continue }
+            $forced += ("{0} ({1})" -f $item.ProcessId, $proc.ProcessName)
             Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
         }
     }
-    return [pscustomobject]@{ Forced = $forced; Closed = $Processes.Count - $forced }
+    return [pscustomobject]@{ Windows = $windows; Followed = $Processes.Count - $windows; Forced = @($forced) }
+}
+
+function Remove-OldBackups([string]$Root, [string]$KeepPath, [int]$Keep) {
+    # Each backup holds a full copy of the data, so keep only the newest few.
+    if ($Keep -lt 1) { $Keep = 1 }
+    $kept = @()
+    $removed = @()
+    $failed = @()
+    if (-not (Test-Path $Root)) {
+        return [pscustomobject]@{ Kept = @(); Removed = @(); Failed = @() }
+    }
+    $folders = @(Get-ChildItem -Path $Root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "update-*" } |
+        Sort-Object -Property Name -Descending)
+    foreach ($folder in $folders) {
+        if ($kept.Count -lt $Keep -or ($KeepPath -and $folder.FullName -eq $KeepPath)) {
+            $kept += $folder.Name
+            continue
+        }
+        try {
+            Remove-Item -Path $folder.FullName -Recurse -Force -ErrorAction Stop
+            $removed += $folder.Name
+        }
+        catch {
+            $failed += $folder.Name
+        }
+    }
+    return [pscustomobject]@{ Kept = @($kept); Removed = @($removed); Failed = @($failed) }
 }
 
 function New-DataBackup([string]$DataPath) {
@@ -319,8 +354,12 @@ if ($CheckOnly) {
     else {
         Write-Output "Back up: no data folder yet, so there is nothing to copy."
     }
+    if (-not $NoBackup) {
+        Write-Output ("Old backups: keep the newest {0} in {1}." -f $KeepBackups, (Get-BackupRoot))
+    }
     if ($Running.Count -gt 0) {
         Write-Output ("Close: {0} open T.I.M. process(es), with a window close message, then wait for port 8844 to be free." -f $Running.Count)
+        Write-Output "Close: launcher processes have no window, so they are left to close on their own."
     }
     else {
         Write-Output "Close: T.I.M. is not running."
@@ -381,11 +420,15 @@ if ($Untracked.Count -gt 0) {
     Write-Output ("{0} untracked file(s) are left alone." -f $Untracked.Count)
 }
 
-if ($Running.Count -gt 0) {
-    Write-Output ("Closing {0} open T.I.M. process(es) with a window close message..." -f $Running.Count)
+    if ($Running.Count -gt 0) {
+    Write-Output ("Closing {0} open T.I.M. process(es)..." -f $Running.Count)
     $closed = Close-TimWindows -Processes $Running
-    if ($closed.Forced -gt 0) {
-        Write-Output ("{0} process(es) did not close on the window close message, so they were stopped." -f $closed.Forced)
+    Write-Output ("Sent the window close message to {0} window(s)." -f $closed.Windows)
+    if ($closed.Followed -gt 0) {
+        Write-Output ("{0} launcher process(es) have no window. They close by themselves after the window closes." -f $closed.Followed)
+    }
+    if ($closed.Forced.Count -gt 0) {
+        Write-Output ("{0} process(es) stayed open, so they were stopped: {1}" -f $closed.Forced.Count, ($closed.Forced -join ", "))
     }
     if (-not (Wait-PortFree 8844 20)) {
         Stop-WithError "Port 8844 is still in use, so the update stopped before it changed any file. Close T.I.M. by hand, then run the script again."
@@ -404,6 +447,13 @@ else {
         Stop-WithError "Update stopped: the data backup failed. Nothing was pulled or installed."
     }
     $Backup = $backupResult.Path
+    $pruned = Remove-OldBackups -Root (Get-BackupRoot) -KeepPath $Backup -Keep $KeepBackups
+    if ($pruned.Removed.Count -gt 0) {
+        Write-Output ("Removed {0} old backup(s) to keep the newest {1}." -f $pruned.Removed.Count, $KeepBackups)
+    }
+    if ($pruned.Failed.Count -gt 0) {
+        Write-Output ("{0} old backup(s) could not be removed: {1}" -f $pruned.Failed.Count, ($pruned.Failed -join ", "))
+    }
 }
 
 if ($Version) {

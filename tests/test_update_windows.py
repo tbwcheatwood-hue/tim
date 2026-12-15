@@ -80,8 +80,70 @@ def test_script_restarts_tim_and_waits_for_health():
 
 def test_script_has_the_new_switches():
     body = text()
-    for switch in ("[switch]$NoRestart", "[switch]$NoBackup", "[string]$Version"):
+    for switch in ("[switch]$NoRestart", "[switch]$NoBackup", "[string]$Version", "[int]$KeepBackups = 3"):
         assert switch in body
+
+
+def test_close_skips_the_launcher_that_has_no_window():
+    body = text()
+    skip = "if ($proc.MainWindowHandle -eq [IntPtr]::Zero) { continue }"
+    assert skip in body, "a process without a window is not sent a close message"
+    assert body.index(skip) < body.index("PostMessage($proc.MainWindowHandle")
+    assert "They close by themselves after the window closes." in body
+    assert "stayed open, so they were stopped" in body, "stopping is the last resort"
+
+
+def test_old_backups_are_kept_to_a_limit():
+    body = text()
+    assert "function Remove-OldBackups" in body
+    assert 'Where-Object { $_.Name -like "update-*" }' in body
+    assert body.index("New-DataBackup -DataPath $DataDir") < body.index("Remove-OldBackups -Root")
+    assert "$KeepPath -and $folder.FullName -eq $KeepPath" in body, "the new backup stays"
+    assert "$Keep -lt 1" in body, "at least one backup stays"
+
+
+def function_block(name: str) -> str:
+    body = text()
+    start = body.index(f"function {name}(")
+    depth = 0
+    for index in range(body.index("{", start), len(body)):
+        char = body[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return body[start : index + 1]
+    raise AssertionError(f"function {name} has no closing brace")
+
+
+@needs_powershell
+def test_trimming_keeps_only_the_newest_backups(tmp_path):
+    backup_root = tmp_path / "backups"
+    backup_root.mkdir()
+    names = [f"update-2026121{index}-000000" for index in range(1, 6)]
+    for name in names:
+        (backup_root / name).mkdir()
+        (backup_root / name / "tim.db").write_text("x")
+    (backup_root / "not-a-backup").mkdir()
+
+    keep = backup_root / names[-1]
+    script = tmp_path / "trim.ps1"
+    script.write_text(
+        function_block("Remove-OldBackups")
+        + f"\n$result = Remove-OldBackups -Root '{backup_root}' -KeepPath '{keep}' -Keep 3\n"
+        + "Write-Output ('removed=' + ($result.Removed -join ','))\n"
+    )
+    result = subprocess.run(
+        [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(item.name for item in backup_root.iterdir()) == sorted(names[-3:] + ["not-a-backup"])
+    removed = result.stdout.strip().split("=", 1)[-1].split(",")
+    assert sorted(removed) == sorted(names[:2])
 
 
 def test_script_writes_an_update_log():
