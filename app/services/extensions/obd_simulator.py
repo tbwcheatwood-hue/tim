@@ -154,3 +154,99 @@ class DrivewaySimulator:
         if self.dtcs_cleared:
             return {"pids": sample["pids"], "dtcs": [], "pending_dtcs": []}
         return sample
+
+
+class ReplaySource:
+    """Play a recorded telemetry session back through the simulator interface.
+
+    ``speed`` multiplies the playback rate: 2x advances recorded time twice as
+    fast as wall time, 0.5x half as fast. ``start_s`` scrubs to a recorded
+    timestamp (seconds from the start of the recording). Playback loops back to
+    ``start_s`` when it reaches the end of the recording.
+    """
+
+    def __init__(
+        self,
+        recording_id: int | None = None,
+        speed: float = 1.0,
+        start_s: float = 0.0,
+        hz: float = 8.0,
+        samples: list[dict] | None = None,
+    ) -> None:
+        speed = float(speed)
+        if speed <= 0:
+            raise ValueError("Playback speed must be greater than zero")
+        self.recording_id = int(recording_id) if recording_id is not None else None
+        if samples is None:
+            if self.recording_id is None:
+                raise ValueError("A recording id or recorded samples are required")
+            from app.services.extensions import telemetry_recording
+
+            samples = telemetry_recording.load_samples(self.recording_id)
+        self.samples = sorted(
+            (
+                {
+                    "t": float(item["t"]),
+                    "pids": dict(item.get("pids") or {}),
+                    "dtcs": list(item.get("dtcs") or []),
+                }
+                for item in samples
+            ),
+            key=lambda item: item["t"],
+        )
+        if not self.samples:
+            raise ValueError("The recording has no samples to play")
+        self.start_time = self.samples[0]["t"]
+        self.end_time = self.samples[-1]["t"]
+        self.speed = speed
+        self.hz = float(hz) if hz and hz > 0 else 8.0
+        self.start_s = max(self.start_time, min(self.end_time, float(start_s)))
+        self.t = self.start_s
+        self.scenario: str | None = None
+        self.dtcs_cleared = False
+        self._index = self.index_for(self.t)
+        self.ticks = 0
+
+    @property
+    def span(self) -> float:
+        return max(0.0, self.end_time - self.start_time)
+
+    @property
+    def duration(self) -> float:
+        return self.span
+
+    def index_for(self, t: float) -> int:
+        """Index of the newest sample at or before ``t``."""
+        low, high = 0, len(self.samples) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if self.samples[middle]["t"] <= t:
+                low = middle
+            else:
+                high = middle - 1
+        return low
+
+    def seek(self, t: float) -> None:
+        """Scrub to a recorded time in seconds from the recording start."""
+        self.t = max(self.start_time, min(self.end_time, float(t)))
+        self._index = self.index_for(self.t)
+
+    def set_speed(self, speed: float) -> None:
+        if float(speed) <= 0:
+            raise ValueError("Playback speed must be greater than zero")
+        self.speed = float(speed)
+
+    def clear_faults(self) -> None:
+        self.dtcs_cleared = True
+
+    def set_scenario(self, scenario: str) -> None:
+        raise RuntimeError("Replay mode has no scenarios")
+
+    def tick(self) -> dict:
+        if self.t > self.end_time:
+            self.t = self.start_s
+        sample = self.samples[self.index_for(self.t)]
+        self.t += self.speed / self.hz
+        self.ticks += 1
+        dtcs = [] if self.dtcs_cleared else list(sample["dtcs"])
+        return {"pids": dict(sample["pids"]), "dtcs": dtcs, "pending_dtcs": []}

@@ -12,6 +12,7 @@ name: Windows
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -87,9 +88,9 @@ jobs:
     name: Packaged app
     runs-on: windows-latest
     continue-on-error: false
-    # The full build installs PyInstaller and Qt and takes several minutes, so it
-    # runs on main and on demand, not on every pull request.
-    if: github.event_name != 'pull_request'
+    # The full build installs PyInstaller and Qt and takes several minutes. It runs
+    # only for version tags (v*) or a manual dispatch, never on every push or PR.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     steps:
       - uses: actions/checkout@v4
 

@@ -6,13 +6,16 @@ starts. Every utterance is 48 kHz stereo PCM with 500 ms of silence in front.
 
 from __future__ import annotations
 
+import asyncio
 import math
+import re
 import shutil
 import struct
 import subprocess
 import tempfile
 import wave
 from pathlib import Path
+from typing import Callable
 
 SAMPLE_RATE = 48000
 LEAD_FRAMES = 24000  # 500 ms at 48 kHz
@@ -221,3 +224,86 @@ def play_on_host(wav_bytes: bytes) -> str | None:
         command = [player, "-q", path]
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return player
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split text into sentences. Decimal points such as 4.0 do not break a sentence."""
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", (text or "").strip()) if part.strip()]
+
+
+class SentenceStreamer:
+    """Collect streamed LLM tokens and release each sentence as soon as it finishes."""
+
+    def __init__(self) -> None:
+        self._buffer = ""
+
+    def feed(self, token: str) -> list[str]:
+        self._buffer += token or ""
+        ready: list[str] = []
+        while True:
+            match = re.search(r"[.!?](?=\s|$)|[\r\n]+", self._buffer)
+            if not match:
+                break
+            end = match.end()
+            sentence = self._buffer[:end].strip()
+            self._buffer = self._buffer[end:].lstrip()
+            if sentence:
+                ready.append(sentence)
+        return ready
+
+    def flush(self) -> list[str]:
+        rest = self._buffer.strip()
+        self._buffer = ""
+        return [rest] if rest else []
+
+
+async def speak_stream(
+    tokens,
+    *,
+    engine: str = "auto",
+    play: Callable[[bytes], object] | None = None,
+) -> list[str]:
+    """Synthesize and play each sentence as tokens arrive instead of waiting for the full answer.
+
+    ``tokens`` is an async (or sync) iterable of text pieces. Synthesis and playback
+    run in worker threads so the event loop keeps serving telemetry. Missing TTS
+    engines degrade to the built-in synth, and any failure is quietly skipped.
+    """
+    if hasattr(tokens, "__aiter__"):
+        iterator = tokens
+    else:
+
+        async def _wrap():
+            for item in tokens:
+                yield item
+
+        iterator = _wrap()
+    streamer = SentenceStreamer()
+    spoken: list[str] = []
+
+    async def emit(sentence: str) -> None:
+        if not sentence.strip():
+            return
+        try:
+            wav = await asyncio.to_thread(render_speech, sentence, engine=engine)
+        except Exception:
+            return
+        spoken.append(sentence)
+        if not wav:
+            return
+        try:
+            if play is not None:
+                await asyncio.to_thread(play, wav)
+            else:
+                await asyncio.to_thread(play_on_host, wav)
+        except Exception:
+            pass
+
+    async for token in iterator:
+        if isinstance(token, dict):
+            token = token.get("text", "")
+        for sentence in streamer.feed(str(token or "")):
+            await emit(sentence)
+    for sentence in streamer.flush():
+        await emit(sentence)
+    return spoken

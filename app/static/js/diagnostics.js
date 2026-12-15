@@ -19,6 +19,38 @@ const transcript = document.getElementById("transcript");
 const voiceState = document.getElementById("voice-state");
 const wave = document.getElementById("voice-wave");
 const spark = document.getElementById("o2-spark");
+const telemetryChart = document.getElementById("telemetry-chart");
+const recordingChart = document.getElementById("recording-chart");
+const chartToggles = document.getElementById("chart-toggles");
+const recordStart = document.getElementById("record-start");
+const recordStop = document.getElementById("record-stop");
+const recordNote = document.getElementById("record-note");
+const recordingSelect = document.getElementById("recording-select");
+const replaySpeed = document.getElementById("replay-speed");
+const replayStart = document.getElementById("replay-start");
+const replayScrub = document.getElementById("replay-scrub");
+const replayNote = document.getElementById("replay-note");
+
+const CHART_SERIES = [
+  { key: "rpm", label: "RPM", pid: "rpm", color: "#b388ff", min: 0, max: 6000, unit: "" },
+  { key: "stft", label: "STFT", pid: "stft_b1", color: "#8bc34a", min: -25, max: 25, unit: "%" },
+  { key: "ltft", label: "LTFT", pid: "ltft_b1", color: "#4caf50", min: -25, max: 25, unit: "%" },
+  { key: "maf", label: "MAF", pid: "maf_gs", color: "#d97742", min: 0, max: 100, unit: "g/s" },
+  { key: "coolant", label: "Coolant", pid: "coolant_temp_c", color: "#ffb300", min: 40, max: 120, unit: "C" },
+  { key: "throttle", label: "Throttle", pid: "throttle_pct", color: "#e91e63", min: 0, max: 100, unit: "%" },
+  { key: "load", label: "Load", pid: "load_pct", color: "#00bcd4", min: 0, max: 100, unit: "%" },
+  { key: "speed", label: "Speed", pid: "vehicle_speed_kph", color: "#4dd0e1", min: 0, max: 160, unit: "kph" },
+];
+const LIVE_WINDOW_S = 60;
+const chartState = {
+  visible: new Set(["rpm", "stft", "maf"]),
+  live: [],
+  recorded: [],
+  scrub: 0,
+  activeRecordingId: null,
+  chartTimer: null,
+  resizeTimer: null,
+};
 
 const o2History = [];
 const seenSnapshots = new Set();
@@ -54,6 +86,9 @@ function updateStatus() {
   let tone = "muted";
   if (state.running && state.source_mode === "simulator") {
     label = "Simulator";
+    tone = "warn";
+  } else if (state.running && state.source_mode === "replay") {
+    label = "Replay";
     tone = "warn";
   } else if (state.running && !state.connected) {
     label = "Disconnected";
@@ -114,9 +149,161 @@ function drawWave() {
   requestAnimationFrame(drawWave);
 }
 
+function chartSetup(canvas) {
+  const width = Math.max(240, canvas.clientWidth || canvas.parentElement?.clientWidth || 360);
+  const height = canvas.clientHeight || 170;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  const pixelWidth = Math.floor(width * ratio);
+  const pixelHeight = Math.floor(height * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  return { ctx, width, height };
+}
+
+function drawMultiChart(canvas, samples, options = {}) {
+  if (!canvas) return;
+  const { ctx, width, height } = chartSetup(canvas);
+  const pad = { left: 10, right: 10, top: 24, bottom: 16 };
+  ctx.fillStyle = "#0b0d10";
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = "rgba(154, 163, 173, 0.18)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 3; i += 1) {
+    const y = pad.top + ((height - pad.top - pad.bottom) * i) / 3;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(width - pad.right, y);
+    ctx.stroke();
+  }
+  const visible = CHART_SERIES.filter((series) => chartState.visible.has(series.key));
+  const rows = samples || [];
+  if (!rows.length) {
+    ctx.fillStyle = "#9aa3ad";
+    ctx.font = "12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(options.emptyText || "No samples yet.", width / 2, height / 2);
+    ctx.textAlign = "left";
+    return;
+  }
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const firstT = Number(rows[0].t) || 0;
+  const lastT = Number(rows[rows.length - 1].t) || firstT;
+  const tMax = lastT;
+  const tMin = options.windowSeconds ? tMax - options.windowSeconds : firstT;
+  const span = Math.max(0.001, tMax - tMin);
+  const xOf = (t) => pad.left + ((t - tMin) / span) * plotWidth;
+  visible.forEach((series) => {
+    let started = false;
+    ctx.strokeStyle = series.color;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    rows.forEach((sample) => {
+      const raw = sample.pids ? sample.pids[series.pid] : undefined;
+      const t = Number(sample.t) || 0;
+      if (raw == null || Number.isNaN(Number(raw)) || t < tMin) {
+        return;
+      }
+      const norm = Math.max(0, Math.min(1, (Number(raw) - series.min) / (series.max - series.min)));
+      const x = xOf(t);
+      const y = pad.top + (1 - norm) * plotHeight;
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    });
+    if (started) ctx.stroke();
+  });
+  if (options.scrub != null) {
+    const scrubX = xOf(options.scrub);
+    ctx.strokeStyle = "#e7e1d6";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(scrubX, pad.top);
+    ctx.lineTo(scrubX, height - pad.bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.font = "11px sans-serif";
+  ctx.textAlign = "left";
+  let legendX = pad.left;
+  visible.forEach((series) => {
+    let latest = null;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const value = rows[i].pids ? rows[i].pids[series.pid] : undefined;
+      if (value != null && !Number.isNaN(Number(value))) {
+        latest = Number(value);
+        break;
+      }
+    }
+    const text = `${series.label} ${latest == null ? "--" : latest.toFixed(1)}${series.unit}`;
+    ctx.fillStyle = series.color;
+    ctx.fillText(text, legendX, 14);
+    legendX += ctx.measureText(text).width + 12;
+  });
+}
+
+function drawLiveChart() {
+  drawMultiChart(telemetryChart, chartState.live, {
+    emptyText: "Connect an adapter or start test mode to graph live data.",
+    windowSeconds: LIVE_WINDOW_S,
+  });
+}
+
+function drawRecordingChart() {
+  drawMultiChart(recordingChart, chartState.recorded, {
+    emptyText: "Pick a recording to graph it.",
+    scrub: chartState.recorded.length ? chartState.scrub : null,
+  });
+}
+
+function scheduleLiveChart() {
+  if (chartState.chartTimer) return;
+  chartState.chartTimer = setTimeout(() => {
+    chartState.chartTimer = null;
+    drawLiveChart();
+  }, 150);
+}
+
+function buildChartToggles() {
+  chartToggles.innerHTML = "";
+  CHART_SERIES.forEach((series) => {
+    const label = document.createElement("label");
+    label.className = "chart-toggle";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = chartState.visible.has(series.key);
+    box.addEventListener("change", () => {
+      if (box.checked) chartState.visible.add(series.key);
+      else chartState.visible.delete(series.key);
+      drawLiveChart();
+      drawRecordingChart();
+    });
+    const swatch = document.createElement("span");
+    swatch.className = "chart-swatch";
+    swatch.style.background = series.color;
+    const text = document.createElement("span");
+    text.textContent = series.label;
+    label.append(box, swatch, text);
+    chartToggles.append(label);
+  });
+}
+
 function applyTick(message) {
   const pids = message.pids || {};
   lastTickAt = Date.now();
+  const nowSeconds = Date.now() / 1000;
+  chartState.live.push({ t: nowSeconds, pids });
+  while (chartState.live.length && chartState.live[0].t < nowSeconds - LIVE_WINDOW_S - 2) {
+    chartState.live.shift();
+  }
+  scheduleLiveChart();
   state.running = true;
   state.connected = message.connected !== false;
   state.source_mode = message.source_mode || state.source_mode;
@@ -222,6 +409,7 @@ function manualButton(queries) {
 function sourceLabel(mode) {
   if (!mode) return "source not recorded";
   if (mode === "simulator") return "Simulator (test mode)";
+  if (mode === "replay") return "Replay (recorded session)";
   return `Adapter (${mode})`;
 }
 
@@ -352,8 +540,12 @@ document.getElementById("disconnect").addEventListener("click", async () => {
     state.running = false;
     state.connected = false;
     state.session_id = null;
+    recordStart.disabled = false;
+    recordStop.disabled = true;
+    recordNote.textContent = "";
     obdMessage.textContent = "Session stopped.";
     updateStatus();
+    loadRecordings();
   } catch (error) {
     obdMessage.textContent = error.message;
   }
@@ -516,6 +708,149 @@ document.addEventListener("keyup", (event) => {
   if (event.code === "Space" && diagnosticsVisible()) endPtt();
 });
 
+async function loadRecordings() {
+  const previous = recordingSelect.value;
+  try {
+    const data = await api(`/api/devices/${deviceId}/telemetry/recordings`);
+    const rows = data.recordings || [];
+    recordingSelect.innerHTML = "";
+    if (!rows.length) {
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "No recordings";
+      recordingSelect.append(empty);
+      return;
+    }
+    rows.forEach((row) => {
+      const option = document.createElement("option");
+      option.value = String(row.id);
+      const label = row.label || `Recording #${row.id}`;
+      option.textContent = `${label} · ${sourceLabel(row.source_mode)} · ${Number(row.duration_s || 0).toFixed(1)} s · ${row.sample_count || 0} samples`;
+      recordingSelect.append(option);
+    });
+    if (previous && rows.some((row) => String(row.id) === previous)) {
+      recordingSelect.value = previous;
+    }
+  } catch (error) {
+    recordingSelect.innerHTML = "";
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = "Recordings are not available";
+    recordingSelect.append(empty);
+  }
+}
+
+async function loadRecordingSamples(recordingId) {
+  recordingSelect.disabled = true;
+  try {
+    const data = await api(`/api/recordings/${recordingId}/samples`);
+    chartState.recorded = data.samples || [];
+    const last = chartState.recorded[chartState.recorded.length - 1];
+    const maxT = last ? Number(last.t) || 0 : 0;
+    replayScrub.min = "0";
+    replayScrub.max = String(maxT);
+    replayScrub.step = maxT > 20 ? "0.25" : "0.05";
+    replayScrub.value = "0";
+    replayScrub.disabled = !chartState.recorded.length;
+    chartState.scrub = 0;
+    replayNote.textContent = chartState.recorded.length
+      ? `Recording #${recordingId}: ${chartState.recorded.length} samples over ${maxT.toFixed(1)} s. Drag the slider to scrub, then press Replay to start there.`
+      : `Recording #${recordingId} has no samples.`;
+    drawRecordingChart();
+  } catch (error) {
+    chartState.recorded = [];
+    replayScrub.disabled = true;
+    replayNote.textContent = error.message;
+    drawRecordingChart();
+  } finally {
+    recordingSelect.disabled = false;
+  }
+}
+
+recordStart.addEventListener("click", async () => {
+  try {
+    const data = await api(`/api/devices/${deviceId}/telemetry/record/start`, { method: "POST" });
+    chartState.activeRecordingId = data.recording_id;
+    recordStart.disabled = true;
+    recordStop.disabled = false;
+    recordNote.textContent = `Recording #${data.recording_id}...`;
+  } catch (error) {
+    recordNote.textContent = error.message;
+  }
+});
+
+recordStop.addEventListener("click", async () => {
+  try {
+    const data = await api(`/api/devices/${deviceId}/telemetry/record/stop`, { method: "POST" });
+    chartState.activeRecordingId = null;
+    recordStart.disabled = false;
+    recordStop.disabled = true;
+    recordNote.textContent = `Saved recording #${data.recording_id}: ${data.sample_count || 0} samples, ${Number(data.duration_s || 0).toFixed(1)} s.`;
+    await loadRecordings();
+    if (data.recording_id != null) {
+      recordingSelect.value = String(data.recording_id);
+      await loadRecordingSamples(data.recording_id);
+    }
+  } catch (error) {
+    recordNote.textContent = error.message;
+  }
+});
+
+recordingSelect.addEventListener("change", async () => {
+  const value = recordingSelect.value;
+  if (!value) {
+    chartState.recorded = [];
+    replayScrub.disabled = true;
+    replayScrub.value = "0";
+    replayNote.textContent = "";
+    drawRecordingChart();
+    return;
+  }
+  await loadRecordingSamples(value);
+});
+
+replayScrub.addEventListener("input", () => {
+  chartState.scrub = Number(replayScrub.value) || 0;
+  drawRecordingChart();
+  replayNote.textContent = `Scrub position: ${chartState.scrub.toFixed(1)} s`;
+});
+
+replayStart.addEventListener("click", async () => {
+  const value = recordingSelect.value;
+  if (!value) {
+    replayNote.textContent = "Pick a recording first.";
+    return;
+  }
+  replayNote.textContent = "Starting replay...";
+  try {
+    await api(`/api/devices/${deviceId}/telemetry/replay`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recording_id: Number(value),
+        speed: Number(replaySpeed.value) || 1,
+        start_s: Number(replayScrub.value) || 0,
+      }),
+    });
+    replayNote.textContent = `Replaying recording #${value} at ${replaySpeed.value}x from ${(Number(replayScrub.value) || 0).toFixed(1)} s.`;
+    await refreshState();
+  } catch (error) {
+    replayNote.textContent = error.message;
+  }
+});
+
+window.addEventListener("resize", () => {
+  clearTimeout(chartState.resizeTimer);
+  chartState.resizeTimer = setTimeout(() => {
+    drawLiveChart();
+    drawRecordingChart();
+  }, 180);
+});
+
+buildChartToggles();
+drawLiveChart();
+drawRecordingChart();
+loadRecordings();
 connectSocket();
 refreshState();
 loadSnapshots();
