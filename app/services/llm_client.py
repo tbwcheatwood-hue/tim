@@ -230,7 +230,6 @@ def _events_from_json_body(body: bytes) -> list[dict]:
         return []
     if not isinstance(payload, dict):
         return []
-    parser = OpenAIStreamParser()
     events: list[dict] = []
     for choice in payload.get("choices") or []:
         if not isinstance(choice, dict):
