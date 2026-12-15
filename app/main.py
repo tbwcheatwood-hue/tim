@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -349,10 +350,19 @@ def api_patch_device(device_id: int, body: DevicePatch):
     return db.update_device(device_id, body.model_dump(exclude_none=True))
 
 
+def _remove_device_files(device_id: int, audio_ids: list[int]) -> None:
+    for folder in (settings.upload_dir / str(device_id), settings.model_dir / str(device_id)):
+        shutil.rmtree(folder, ignore_errors=True)
+    for audit_id in audio_ids:
+        (settings.audio_dir / f"{audit_id}.wav").unlink(missing_ok=True)
+
+
 @app.delete("/api/devices/{device_id}")
-def api_delete_device(device_id: int):
+async def api_delete_device(device_id: int):
     _device_or_404(device_id)
-    db.delete_device(device_id)
+    await manager.stop(device_id)
+    audio_ids = db.delete_device(device_id)
+    _remove_device_files(device_id, audio_ids)
     return {"ok": True}
 
 
@@ -645,6 +655,18 @@ async def api_relink_manual(manual_id: int, file: UploadFile = File(...), confir
         raise HTTPException(status_code=404, detail="Manual not found")
     data = await file.read()
     return await asyncio.to_thread(_relink_manual_sync, manual, data, confirm_page_count)
+
+
+@app.delete("/api/manuals/{manual_id}")
+def api_delete_manual(manual_id: int):
+    """Remove one manual with its saved diagrams and search pages."""
+    manual = db.get_manual(manual_id)
+    if not manual:
+        raise HTTPException(status_code=404, detail="Manual not found")
+    path = manual_path(manual)
+    db.delete_manual(manual_id)
+    path.unlink(missing_ok=True)
+    return {"ok": True}
 
 
 @app.get("/api/devices/{device_id}/models3d/{filename}")

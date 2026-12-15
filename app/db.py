@@ -246,8 +246,23 @@ def update_device(device_id: int, fields: dict[str, Any]) -> dict | None:
     return get_device(device_id)
 
 
-def delete_device(device_id: int) -> None:
-    _run("DELETE FROM devices WHERE id = ?", (device_id,))
+def delete_device(device_id: int) -> list[int]:
+    """Remove a device and every row that belongs to it. Returns the ids of its voice audio files."""
+    with _lock:
+        conn = _connect()
+        try:
+            audio_ids = [
+                int(row["id"])
+                for row in conn.execute("SELECT id FROM voice_audit_log WHERE device_id = ?", (device_id,))
+            ]
+            # Voice history has no foreign key, so it is removed by hand.
+            conn.execute("DELETE FROM voice_audit_log WHERE device_id = ?", (device_id,))
+            conn.execute("DELETE FROM chunks WHERE device_id = ?", (device_id,))
+            conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
+            conn.commit()
+            return audio_ids
+        finally:
+            conn.close()
 
 
 def upsert_vehicle(device_id: int, profile: dict) -> dict:
@@ -305,6 +320,26 @@ def set_manual_file(manual_id: int, stored_name: str, page_count: int, sha256: s
 
 def update_manual_pages(manual_id: int, page_count: int) -> None:
     _run("UPDATE manuals SET page_count = ? WHERE id = ?", (page_count, manual_id))
+
+
+def delete_manual(manual_id: int) -> None:
+    """Remove a manual with its pages, search chunks, and saved figures.
+
+    Specs that used the manual keep their values, but lose the source page and
+    show as unverified, so nothing the user typed or verified is lost.
+    """
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                "UPDATE specs SET manual_id = NULL, source_page = NULL, verified = 0 WHERE manual_id = ?",
+                (manual_id,),
+            )
+            conn.execute("DELETE FROM chunks WHERE manual_id = ?", (manual_id,))
+            conn.execute("DELETE FROM manuals WHERE id = ?", (manual_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def list_manuals(device_id: int) -> list[dict]:

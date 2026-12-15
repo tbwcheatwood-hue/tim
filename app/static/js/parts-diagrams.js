@@ -115,6 +115,39 @@ function renderManuals() {
       relink.addEventListener("click", () => relinkManual(manual));
       item.append(badge, relink);
     }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "tactile";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", async () => {
+      const diagramCount = figures.filter((figure) => figure.manual_id === manual.id).length;
+      const extra = diagramCount
+        ? `This also deletes ${diagramCount} saved diagram(s) from this manual and removes the source page from its specs.`
+        : "Specs that point to this manual keep their values but lose the source page.";
+      if (!confirm(`Remove ${manual.filename}? ${extra}`)) return;
+      try {
+        await api(`/api/manuals/${manual.id}`, { method: "DELETE" });
+        if (activeManualId === manual.id) {
+          activeManualId = null;
+          pendingCrop = null;
+          viewer.clear();
+          viewerTitle.textContent = "Select a diagram";
+          viewerEmpty.hidden = false;
+          viewerEmpty.textContent = "Add a manual to start. Then pick a page and save the figure you use.";
+        }
+        if (activeFigure && activeFigure.manual_id === manual.id) {
+          activeFigure = null;
+          renderDetail();
+        }
+        legendSuggestions.innerHTML = "";
+        await refresh();
+        updatePageBar();
+        manualNote.textContent = `Removed ${manual.filename}.`;
+      } catch (error) {
+        manualNote.textContent = error.message;
+      }
+    });
+    item.append(remove);
     manualList.append(item);
   });
 }
