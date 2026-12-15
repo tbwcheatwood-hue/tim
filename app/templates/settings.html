@@ -27,6 +27,17 @@
     <input name="obd_tcp_port" placeholder="TCP port" value="{{ settings.get('obd_tcp_port', '35000') }}">
     <button class="tactile olive" type="submit">Save</button>
   </form>
+  <h2>Backup</h2>
+  <p class="muted">One file holds the database, manuals, saved diagrams, specs, and snapshots. Keep a copy on a USB drive or another computer so the data survives a disk failure.</p>
+  <p class="muted">Right now: {{ counts.devices }} device(s), {{ counts.manuals }} manual(s), {{ counts.figures }} saved diagram(s), {{ counts.specs }} spec(s), {{ counts.snapshots }} snapshot(s).</p>
+  <div class="row">
+    <a id="backup-download" class="button-link" href="/api/backup" download>Download backup</a>
+    <label class="file-label">Restore from a backup
+      <input id="restore-file" type="file" accept=".zip,application/zip">
+    </label>
+  </div>
+  <p id="backup-note" class="muted" aria-live="polite"></p>
+  <p class="muted">Data folder: <code>{{ data_dir }}</code></p>
   <h2>Detected on this host</h2>
   <ul>
     {% for key, value in features.items() %}
@@ -35,6 +46,33 @@
   </ul>
 </main>
 <script>
+  const backupNote = document.getElementById("backup-note");
+  const restoreFile = document.getElementById("restore-file");
+  document.getElementById("backup-download").addEventListener("click", () => {
+    backupNote.textContent = "Building the backup file. The Save dialog opens when it is ready.";
+  });
+  restoreFile.addEventListener("change", async () => {
+    const file = restoreFile.files && restoreFile.files[0];
+    if (!file) return;
+    if (!confirm(`Restore ${file.name}? This replaces all T.I.M. data on this computer with the backup.`)) {
+      restoreFile.value = "";
+      return;
+    }
+    backupNote.textContent = "Restoring the backup...";
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const response = await fetch("/api/backup/restore", { method: "POST", body: form });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "The backup was not restored.");
+      const counts = payload.counts || {};
+      backupNote.textContent = `Restored ${counts.devices || 0} device(s), ${counts.manuals || 0} manual(s), ${counts.figures || 0} saved diagram(s), ${counts.specs || 0} spec(s), and ${counts.snapshots || 0} snapshot(s).`;
+      setTimeout(() => { window.location.href = "/"; }, 1500);
+    } catch (error) {
+      backupNote.textContent = error.message;
+      restoreFile.value = "";
+    }
+  });
   document.getElementById("settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target;

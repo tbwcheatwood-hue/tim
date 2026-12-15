@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import tempfile
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
@@ -14,10 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
+from starlette.background import BackgroundTask
 
 from app import db
 from app.config import settings
-from app.services import runtime
+from app.services import backup_service, runtime
 from app.services.dtc_dictionary import get_dtc, list_dtcs
 from app.services.extensions.obd import manager
 from app.services.extensions.obd_simulator import SCENARIOS
@@ -227,8 +230,45 @@ def settings_page(request: Request):
     return templates.TemplateResponse(
         request,
         "settings.html",
-        {"app_name": settings.app_name, "settings": db.all_settings(), "features": probe()},
+        {
+            "app_name": settings.app_name,
+            "settings": db.all_settings(),
+            "features": probe(),
+            "data_dir": str(settings.data_dir),
+            "counts": backup_service.data_counts(),
+        },
     )
+
+
+@app.get("/api/backup")
+def api_backup():
+    """One zip with the database, manuals, figures, specs, and snapshots."""
+    target, _manifest = backup_service.write_backup_file()
+    return FileResponse(
+        target,
+        media_type="application/zip",
+        filename=backup_service.backup_filename(),
+        background=BackgroundTask(target.unlink, missing_ok=True),
+    )
+
+
+@app.post("/api/backup/restore")
+async def api_backup_restore(file: UploadFile = File(...)):
+    """Replace all local T.I.M. data with the contents of a backup zip."""
+    for device_id in list(manager.sessions):
+        await manager.stop(device_id)
+    handle, name = tempfile.mkstemp(prefix="tim-restore-", suffix=".zip")
+    path = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                out.write(chunk)
+        try:
+            return await asyncio.to_thread(backup_service.restore_backup, path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        path.unlink(missing_ok=True)
 
 
 @app.get("/api/health")
