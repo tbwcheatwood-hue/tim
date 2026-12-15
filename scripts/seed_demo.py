@@ -17,6 +17,8 @@ from app.config import settings
 from app.services.manual_service import ingest_pdf
 
 DEMO_NAME = "1998 Honda CR-V B20B"
+# Marks a device that this script made. A user device is never reused, even with the same name.
+DEMO_TAG = "demo_crv"
 PAGES = {
     8: "Engine oil capacity: 4.0 L of 5W-30. Drain plug torque: 39 Nm. Check the level on flat ground with the engine warm.",
     12: "Valve clearance intake: 0.18 mm. Valve clearance exhaust: 0.25 mm. Adjust only when the cam lobe is opposite the rocker.",
@@ -56,20 +58,35 @@ def build_manual(path: Path) -> None:
     pdf.output(str(path))
 
 
+def _free_name(taken: set[str]) -> str:
+    if DEMO_NAME not in taken:
+        return DEMO_NAME
+    candidate = f"{DEMO_NAME} (sample)"
+    number = 2
+    while candidate in taken:
+        candidate = f"{DEMO_NAME} (sample {number})"
+        number += 1
+    return candidate
+
+
 def seed_demo() -> dict:
     db.init_db()
-    existing = next((device for device in db.list_devices() if device["name"] == DEMO_NAME), None)
+    devices = db.list_devices()
+    existing = next((device for device in devices if device.get("seed_tag") == DEMO_TAG), None)
     if existing:
         device_id = existing["id"]
+        device_name = existing["name"]
     else:
+        device_name = _free_name({device["name"] for device in devices})
         device = db.create_device(
-            DEMO_NAME,
+            device_name,
             kind="vehicle",
             year=1998,
             make="Honda",
             model="CR-V",
             engine_code="B20B",
             notes="Sample vehicle. Add your own manual, then save the figures you use.",
+            seed_tag=DEMO_TAG,
         )
         device_id = device["id"]
     db.upsert_vehicle(
@@ -102,7 +119,7 @@ def seed_demo() -> dict:
         db.add_maintenance(device_id, "Valve clearance inspected at 188000 km and left in spec.", "cylinder_head")
     return {
         "device_id": device_id,
-        "name": DEMO_NAME,
+        "name": device_name,
         "path": f"/devices/{device_id}",
         "scenario": "vacuum_leak_p0171",
         "manual_id": manual_id,

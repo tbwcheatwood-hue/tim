@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS devices (
     notes TEXT DEFAULT '',
     model3d_id TEXT NOT NULL DEFAULT 'inline4_engine',
     custom_model TEXT,
+    seed_tag TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS manuals (
@@ -188,6 +189,9 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     snapshot_columns = {row["name"] for row in conn.execute("PRAGMA table_info(telemetry_snapshots)")}
     if "source_mode" not in snapshot_columns:
         conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN source_mode TEXT")
+    device_columns = {row["name"] for row in conn.execute("PRAGMA table_info(devices)")}
+    if "seed_tag" not in device_columns:
+        conn.execute("ALTER TABLE devices ADD COLUMN seed_tag TEXT")
 
 
 def reset_db() -> None:
@@ -205,13 +209,14 @@ def create_device(
     engine_code: str | None = None,
     notes: str = "",
     model3d_id: str | None = None,
+    seed_tag: str | None = None,
 ) -> dict:
     if not model3d_id:
         model3d_id = {"home": "home_plumbing_hvac", "brake": "brake_suspension"}.get(kind, "inline4_engine")
     device_id = _run(
-        """INSERT INTO devices (name, kind, year, make, model, engine_code, notes, model3d_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (name, kind, year, make, model, engine_code, notes, model3d_id, now()),
+        """INSERT INTO devices (name, kind, year, make, model, engine_code, notes, model3d_id, seed_tag, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (name, kind, year, make, model, engine_code, notes, model3d_id, seed_tag, now()),
     )
     if kind == "vehicle":
         upsert_vehicle(device_id, {"year": year, "make": make, "model": model, "engine_code": engine_code})
