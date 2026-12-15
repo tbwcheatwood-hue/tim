@@ -18,6 +18,7 @@ and `dist\`, and writes:
 | `dist\TIM\T.I.M..exe` | the app, runnable on a machine with no Python |
 | `dist\T.I.M.-bundle.zip` | the same folder, zipped to copy to another PC |
 | `dist\T.I.M.-Setup.exe` | the installer, only when Inno Setup 6 is installed |
+| `dist\T.I.M.-Setup.exe.sha256` | the installer checksum the update script verifies |
 
 ## Installer
 
@@ -29,6 +30,25 @@ Desktop and Start Menu shortcut. Compile it with Inno Setup 6:
 ```
 
 `build_windows.ps1` compiles it automatically when ISCC is on the machine.
+
+## Updates from GitHub Releases
+
+`scripts\update_windows.ps1` reads the newest GitHub Release, downloads
+`T.I.M.-Setup.exe`, checks its SHA256 checksum, then runs the installer
+silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`). The checksum comes from
+a checksum asset (for example `T.I.M.-Setup.exe.sha256`), a `sha256: <hash>`
+line in the release notes, or the GitHub asset digest. A release with no
+checksum, or a checksum that does not match, is refused before anything runs.
+Attach the installer and the `.sha256` file from `dist\` to the GitHub Release.
+Use `-CheckOnly` to preview, `-Version <tag>` for a named release, and
+`-NoRestart` to leave T.I.M. closed.
+
+## Headless Docker server
+
+The `Dockerfile` and `docker-compose.yml` at the repository root run T.I.M.
+as a Linux web server on port 8844 with data in the `/data` volume. They do
+not install the desktop window. `docker compose --profile ollama up -d` adds
+a local Ollama service.
 
 ## Where data lives
 

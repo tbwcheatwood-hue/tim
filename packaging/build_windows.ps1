@@ -2,7 +2,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 #
-# Output: dist\TIM\T.I.M..exe and dist\T.I.M.-bundle.zip.
+# Output: dist\TIM\T.I.M..exe, dist\T.I.M.-bundle.zip, and (with Inno Setup 6)
+# dist\T.I.M.-Setup.exe plus dist\T.I.M.-Setup.exe.sha256.
 $ErrorActionPreference = "Stop"
 
 function Stop-WithError([string]$Message) {
@@ -67,7 +68,14 @@ if ($Iscc) {
     if ($LASTEXITCODE -ne 0) {
         Stop-WithError "Inno Setup failed. The bundle is built; the installer is not."
     }
-    Write-Output "Installer: $(Join-Path $Dist 'T.I.M.-Setup.exe')"
+    $Setup = Join-Path $Dist "T.I.M.-Setup.exe"
+    Write-Output "Installer: $Setup"
+    if (Test-Path $Setup) {
+        # The update script checks this SHA256 before it runs an installer.
+        $Hash = (Get-FileHash -Algorithm SHA256 -Path $Setup).Hash.ToLowerInvariant()
+        Set-Content -Path "$Setup.sha256" -Value "$Hash  T.I.M.-Setup.exe" -Encoding ASCII
+        Write-Output "Checksum:  $Setup.sha256"
+    }
 }
 else {
     Write-Output "Inno Setup 6 is not installed, so T.I.M.-Setup.exe was not built."
