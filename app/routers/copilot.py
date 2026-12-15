@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import db
+from app.routers.common import _device_or_404
 from app.services import orchestrator
 from app.services.extensions.tts import speak_stream
 from app.services.query_service import search
@@ -20,13 +21,6 @@ router = APIRouter(tags=["copilot"])
 class CopilotQuestion(BaseModel):
     question: str = Field(min_length=1)
     speak: bool = False
-
-
-def _device_or_404(device_id: int) -> dict:
-    device = db.get_device(device_id)
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
-    return device
 
 
 def _sse(payload: dict) -> str:
@@ -70,27 +64,37 @@ async def api_copilot_stream(device_id: int, body: CopilotQuestion):
 
             engine = db.all_settings().get("tts_engine") or "auto"
             speaker = asyncio.create_task(speak_stream(token_source(), engine=engine))
-        async for event in orchestrator.stream_copilot(device_id, question):
-            if event.get("type") == "token":
-                if queue is not None:
-                    await queue.put(event["text"])
-                yield _sse({"type": "token", "text": event["text"]})
-            elif event.get("type") == "done":
-                if queue is not None:
-                    await queue.put(None)
-                if speaker is not None:
-                    try:
-                        await speaker
-                    except Exception:
-                        pass
-                yield _sse(
-                    {
-                        "type": "done",
-                        "answer": event["answer"],
-                        "sources": event["sources"],
-                        "used_llm": bool(event.get("used_llm")),
-                    }
-                )
+        try:
+            async for event in orchestrator.stream_copilot(device_id, question):
+                if event.get("type") == "token":
+                    if queue is not None:
+                        await queue.put(event["text"])
+                    yield _sse({"type": "token", "text": event["text"]})
+                elif event.get("type") == "done":
+                    if queue is not None:
+                        await queue.put(None)
+                    if speaker is not None:
+                        try:
+                            await speaker
+                        except Exception:
+                            pass
+                        speaker = None
+                    yield _sse(
+                        {
+                            "type": "done",
+                            "answer": event["answer"],
+                            "sources": event["sources"],
+                            "used_llm": bool(event.get("used_llm")),
+                        }
+                    )
+        finally:
+            # The client can close the stream before the done event.
+            if speaker is not None:
+                speaker.cancel()
+                try:
+                    await speaker
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     return StreamingResponse(
         events(),

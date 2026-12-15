@@ -39,8 +39,6 @@ _FTS_SQL = (
          INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
          INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
        END""",
-    # Triggers are enough for normal database use; this one keeps the FTS table
-    # free of stale rows if an older database still has rows without an index.
 )
 
 # Paths of databases where FTS5 setup failed (for example, a SQLite build without FTS5).
@@ -102,11 +100,6 @@ def ensure_fts() -> bool:
     except Exception:
         _fts_unavailable.add(key)
         return False
-
-
-def reset_fts_state() -> None:
-    """Forget a cached FTS5 failure. Used by tests and after a database reset."""
-    _fts_unavailable.clear()
 
 
 def index_pages(device_id: int, manual_id: int, pages: list[tuple[int, str]]) -> int:

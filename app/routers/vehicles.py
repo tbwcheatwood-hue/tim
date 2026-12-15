@@ -14,8 +14,9 @@ from app.routers.common import (
 )
 from app.services.extensions.obd import manager
 from app.services.extensions.obd_simulator import SCENARIOS
-from app.services.manual_service import manual_path
+from app.services.manual_service import extract_pages, manual_path
 from app.services.query_service import search
+from app.services.spec_service import extract_spec_candidates, store_candidates
 
 router = APIRouter()
 
@@ -127,15 +128,11 @@ def api_specs(device_id: int):
 @router.post("/api/devices/{device_id}/specs/extract")
 def api_extract_specs(device_id: int):
     _device_or_404(device_id)
-    from app.services.spec_service import extract_spec_candidates, store_candidates
-
     count = 0
     for manual in db.list_manuals(device_id):
         path = manual_path(manual)
         if not path.exists():
             continue
-        from app.services.manual_service import extract_pages
-
         for number, text in extract_pages(path):
             count += store_candidates(device_id, manual["id"], extract_spec_candidates(text, number), 0)
     return {"extracted": count, "specs": db.list_specs(device_id)}

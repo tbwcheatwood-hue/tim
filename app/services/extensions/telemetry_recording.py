@@ -19,7 +19,6 @@ _lock = threading.RLock()
 _active: dict[int, "ActiveRecording"] = {}
 
 FLUSH_EVERY = 50
-VALID_SPEEDS = (0.5, 1.0, 2.0)
 MAX_SAMPLE_PAYLOAD = 5000
 
 SCHEMA = """
@@ -233,17 +232,6 @@ def get_recording(recording_id: int) -> dict | None:
     return _recording_payload(rows[0]) if rows else None
 
 
-def delete_recording(recording_id: int) -> bool:
-    _ensure_schema()
-    rows = db._rows("SELECT id, device_id FROM telemetry_recordings WHERE id = ?", (int(recording_id),))
-    if not rows:
-        return False
-    if is_recording(rows[0]["device_id"]) and _active.get(rows[0]["device_id"]).recording_id == int(recording_id):
-        stop_recording(rows[0]["device_id"])
-    db._run("DELETE FROM telemetry_recordings WHERE id = ?", (int(recording_id),))
-    return True
-
-
 def _decode_samples(rows: list[dict]) -> list[dict]:
     return [
         {
@@ -282,7 +270,7 @@ def get_samples(
         clauses.append("t <= ?")
         params.append(float(end_s))
     where = " AND ".join(clauses)
-    limit = max(1, int(limit))
+    limit = max(1, min(int(limit), MAX_SAMPLE_PAYLOAD))
     total = int(db._rows(f"SELECT COUNT(*) AS n FROM telemetry_recording_samples WHERE {where}", tuple(params))[0]["n"])
     if total <= limit:
         rows = db._rows(

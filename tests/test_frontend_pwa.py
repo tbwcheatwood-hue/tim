@@ -147,6 +147,8 @@ def test_service_worker_is_offline_first_v3():
     # Old cache names are cleaned up on activate, not kept forever.
     assert 'key.startsWith("tim-")' in source
     assert "request.method !== \"GET\"" in source
+    # Saved-data changes drop the cached copies so offline pages do not show stale data.
+    assert "clearRuntimeCache" in source
 
 
 def test_css_has_pin_chart_and_highlight_styles():

@@ -165,8 +165,6 @@ class ReplaySource:
     ``start_s`` when it reaches the end of the recording.
     """
 
-    VALID_SPEEDS = (0.5, 1.0, 2.0)
-
     def __init__(
         self,
         recording_id: int | None = None,

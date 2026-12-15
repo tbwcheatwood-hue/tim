@@ -136,6 +136,7 @@ def test_collect_live_context_injects_dtcs_freeze_frame_specs_and_excerpts(clien
     db.upsert_spec(device_id, "Intake manifold nut torque", "22", "Nm", 1, manual["id"], "17111-P3Y-000", 1, "intake_manifold")
     snapshot = client.post(f"/api/devices/{device_id}/telemetry/snapshot")
     assert snapshot.status_code == 200
+    assert "freeze_frames" in snapshot.json()
     snapshot_id = snapshot.json()["snapshot_id"]
 
     monkeypatch.setattr(manager, "get", lambda _device_id: _FakeSession())

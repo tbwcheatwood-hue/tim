@@ -540,8 +540,12 @@ document.getElementById("disconnect").addEventListener("click", async () => {
     state.running = false;
     state.connected = false;
     state.session_id = null;
+    recordStart.disabled = false;
+    recordStop.disabled = true;
+    recordNote.textContent = "";
     obdMessage.textContent = "Session stopped.";
     updateStatus();
+    loadRecordings();
   } catch (error) {
     obdMessage.textContent = error.message;
   }

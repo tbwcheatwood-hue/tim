@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app import db
+from app.routers.common import _device_or_404
 from app.services.extensions import telemetry_recording
 from app.services.extensions.obd import manager
 
@@ -16,13 +16,6 @@ class ReplayIn(BaseModel):
     recording_id: int
     speed: float = 1.0
     start_s: float = 0.0
-
-
-def _device_or_404(device_id: int) -> dict:
-    device = db.get_device(device_id)
-    if not device:
-        raise HTTPException(status_code=404, detail="Device not found")
-    return device
 
 
 @router.post("/api/devices/{device_id}/telemetry/record/start")

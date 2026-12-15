@@ -1,4 +1,4 @@
-"""Diagram annotation routes. Registered by app.main in the merged build."""
+"""Diagram annotation routes. Registered automatically by app.routers."""
 
 from __future__ import annotations
 

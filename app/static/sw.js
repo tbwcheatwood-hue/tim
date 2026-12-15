@@ -124,11 +124,30 @@ async function networkFirst(request, cacheName) {
   }
 }
 
+async function clearRuntimeCache() {
+  const cache = await caches.open(RUNTIME_CACHE);
+  const keys = await cache.keys();
+  await Promise.all(keys.map((key) => cache.delete(key)));
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
-  if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (request.method !== "GET") {
+    // A change to saved data makes the cached copies stale; fetch them again next time.
+    if (url.pathname.startsWith("/api/")) {
+      event.respondWith(
+        fetch(request).then((response) => {
+          if (response && response.ok) {
+            event.waitUntil(clearRuntimeCache().catch(() => {}));
+          }
+          return response;
+        }),
+      );
+    }
+    return;
+  }
   if (url.pathname.startsWith("/ws")) return;
   if (url.pathname.startsWith("/api/")) {
     if (isCacheableApi(url.pathname)) {

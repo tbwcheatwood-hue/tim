@@ -36,6 +36,7 @@ def public_diagnosis(result: dict) -> dict:
         "latest_pids": result["latest_pids"],
         "ring_sample_count": result["ring_sample_count"],
         "source_mode": result.get("source_mode"),
+        "freeze_frames": result.get("freeze_frames") or {},
     }
 
 
