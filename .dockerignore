@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.pytest_cache
+__pycache__
+*.pyc
+*.log
+tests
+dist
+build
+data
+backups
+docs
+worktrees
+shot*.png

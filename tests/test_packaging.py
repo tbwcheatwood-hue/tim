@@ -58,6 +58,14 @@ def test_build_script_installs_pyinstaller_and_zips_the_bundle():
     assert "ISCC" in text
 
 
+def test_build_script_writes_the_installer_checksum():
+    text = BUILD.read_text()
+    assert "T.I.M.-Setup.exe.sha256" in text or "$Setup.sha256" in text
+    assert "Get-FileHash -Algorithm SHA256" in text
+    assert "T.I.M.-Setup.exe" in text
+    assert text.index("& $Iscc") < text.index("Get-FileHash")
+
+
 def test_packaging_requirements_name_pyinstaller():
     text = (ROOT / "requirements-packaging.txt").read_text().lower()
     assert "pyinstaller" in text
