@@ -12,6 +12,12 @@
       {% endfor %}
     </select>
   </label>
+  <form id="manual-search-form" class="row manual-search">
+    <input id="manual-search-input" class="grow" placeholder="Search manual text: part number, torque, code" autocomplete="off">
+    <button class="tactile" type="submit">Search</button>
+  </form>
+  <ul id="manual-search-results" class="suggestions" aria-label="Manual search results"></ul>
+  <p id="manual-search-note" class="muted" aria-live="polite"></p>
   <div id="viewer"></div>
   {% else %}
   <p>No PDF is stored for this device yet.</p>
@@ -19,16 +25,98 @@
 </main>
 {% if manuals %}
 <script type="module">
-import { openManual } from "/static/js/manual-pane.js";
+import { openManual, searchManual } from "/static/js/manual-pane.js";
+const deviceId = "{{ device.id }}";
 const viewer = document.getElementById("viewer");
 const pick = document.getElementById("manual-pick");
+const form = document.getElementById("manual-search-form");
+const input = document.getElementById("manual-search-input");
+const results = document.getElementById("manual-search-results");
+const note = document.getElementById("manual-search-note");
 const params = new URLSearchParams(location.search);
-async function show() {
-  const page = Number(params.get("page") || "{{ page }}");
-  await openManual(viewer, `/api/manuals/${pick.value}/file`, page, params.get("highlight") || "");
+
+function defaultPage() {
+  return Number(params.get("page") || "{{ page }}") || 1;
 }
-pick.addEventListener("change", show);
-show();
+
+async function show(page, highlight) {
+  const target = Number(page) || defaultPage();
+  const mark = highlight !== undefined ? (highlight || "") : (params.get("highlight") || "");
+  params.set("page", String(target));
+  if (pick.value) params.set("manual_id", pick.value);
+  if (mark) params.set("highlight", mark);
+  else params.delete("highlight");
+  history.replaceState(null, "", `${location.pathname}?${params.toString()}`);
+  await openManual(viewer, `/api/manuals/${pick.value}/file`, target, mark);
+}
+
+function appendHighlighted(parent, text, highlight) {
+  const term = (highlight || "").trim();
+  const index = term ? text.toLowerCase().indexOf(term.toLowerCase()) : -1;
+  if (index < 0) {
+    parent.textContent = text;
+    return;
+  }
+  parent.append(
+    document.createTextNode(text.slice(0, index)),
+    Object.assign(document.createElement("mark"), { textContent: text.slice(index, index + term.length) }),
+    document.createTextNode(text.slice(index + term.length)),
+  );
+}
+
+async function openResult(item) {
+  if ([...pick.options].some((option) => option.value === String(item.manual_id))) {
+    pick.value = String(item.manual_id);
+  }
+  const term = Array.isArray(item.highlight) && item.highlight.length ? item.highlight[0] : "";
+  results.innerHTML = "";
+  await show(item.page_num, term);
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const query = input.value.trim();
+  results.innerHTML = "";
+  if (!query) {
+    note.textContent = "Type a word to search.";
+    return;
+  }
+  note.textContent = "Searching the manual text...";
+  try {
+    const found = await searchManual(deviceId, query, 5);
+    if (!found.length) {
+      note.textContent = "No match in the indexed manual text.";
+      return;
+    }
+    note.textContent = `${found.length} result(s). Click one to jump to the page.`;
+    found.forEach((item) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "linkish";
+      const section = item.section ? ` · ${item.section}` : "";
+      button.textContent = `${item.manual_filename || "Manual"} · page ${item.page_num}${section}`;
+      button.addEventListener("click", () => openResult(item));
+      const snippet = document.createElement("span");
+      snippet.className = "search-result-snippet";
+      appendHighlighted(snippet, item.snippet || item.text || "", (item.highlight && item.highlight[0]) || "");
+      li.append(button, snippet);
+      results.append(li);
+    });
+  } catch (error) {
+    note.textContent = error.message;
+  }
+});
+
+pick.addEventListener("change", () => show(1, ""));
+
+const wantedManual = params.get("manual_id");
+if (wantedManual && [...pick.options].some((option) => option.value === wantedManual)) {
+  pick.value = wantedManual;
+}
+show().catch((error) => {
+  note.textContent = error.message;
+});
 </script>
 {% endif %}
 {% endblock %}
